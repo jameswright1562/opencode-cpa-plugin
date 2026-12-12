@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "@tsconfig/bun/tsconfig.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "noUncheckedIndexedAccess": false,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/accounts.ts",
+    "src/codex.ts",
+    "src/store.ts",
+    "src/usage.ts",
+    "src/rpc.ts",
+    "src/tui.tsx",
+    "test"
+  ]
+}

@@ -1,0 +1,189 @@
+import { refreshAccount, type AccountRecord } from "./accounts"
+import { UPSTREAM_BASE, quotaFromHeaders, upstreamHeaders } from "./codex"
+import type { Store, UsageEvent } from "./store"
+import { observeStream } from "./usage"
+
+export type ProxyDeps = {
+  getAccount(slug: string): AccountRecord | undefined
+  store: Store
+  localToken: string
+  upstreamBase?: string
+  onUsage?: (account: AccountRecord, event: UsageEvent) => void
+  onQuota?: (account: AccountRecord) => void
+}
+
+function openAIError(status: number, message: string, code?: string) {
+  return Response.json(
+    { error: { message, type: "invalid_request_error", param: null, code: code ?? null } },
+    { status },
+  )
+}
+
+export function createProxyHandler(deps: ProxyDeps) {
+  const upstreamBase = deps.upstreamBase ?? UPSTREAM_BASE
+
+  async function record(account: AccountRecord, partial: Partial<UsageEvent>, status: number, startedAt: number) {
+    const event: UsageEvent = {
+      ts: Date.now(),
+      accountID: account.id,
+      email: account.email,
+      model: partial.model ?? "unknown",
+      responseModel: partial.responseModel,
+      reasoningEffort: partial.reasoningEffort,
+      inputTokens: partial.inputTokens,
+      outputTokens: partial.outputTokens,
+      reasoningTokens: partial.reasoningTokens,
+      cachedTokens: partial.cachedTokens,
+      totalTokens: partial.totalTokens,
+      latencyMs: partial.latencyMs ?? Date.now() - startedAt,
+      ttftMs: partial.ttftMs,
+      statusCode: status,
+      failed: partial.failed ?? status >= 400,
+      stream: partial.stream ?? false,
+      sessionID: partial.sessionID,
+    }
+    const inserted = await deps.store.insertEvent(event).catch(() => event)
+    deps.onUsage?.(account, inserted)
+  }
+
+  return async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    if (url.pathname === "/health") {
+      return Response.json({ plugin: "cpa", pid: process.pid })
+    }
+    const match = url.pathname.match(/^\/v1\/acct\/([^/]+)(\/.*)$/)
+    if (!match) return openAIError(404, `unknown path ${url.pathname}`)
+    const slug = decodeURIComponent(match[1]!)
+    const subpath = match[2]!
+    const account = deps.getAccount(slug)
+    if (!account) return openAIError(404, `unknown CPA account: ${slug}`, "account_not_found")
+    if (account.disabled)
+      return openAIError(401, `CPA account ${account.email} is disabled: ${account.disabled}`, "account_disabled")
+    if (req.headers.get("authorization") !== `Bearer ${deps.localToken}`) {
+      return openAIError(401, "invalid local token", "invalid_api_key")
+    }
+
+    if (subpath === "/models" && req.method === "GET") {
+      return Response.json({
+        object: "list",
+        data: account.models.map((id) => ({ id, object: "model", owned_by: "cpa" })),
+      })
+    }
+    if (subpath !== "/responses" && subpath !== "/responses/compact") {
+      return openAIError(404, `unsupported upstream path ${subpath}`)
+    }
+    if (req.method !== "POST") return openAIError(405, "method not allowed")
+
+    const startedAt = Date.now()
+    const sessionID = req.headers.get("session-id") ?? undefined
+    let payload: Record<string, any>
+    try {
+      payload = (await req.clone().json()) as Record<string, any>
+    } catch {
+      return openAIError(400, "request body must be JSON")
+    }
+    const model = typeof payload.model === "string" ? payload.model : undefined
+    if (!model) return openAIError(400, "missing model")
+    if (account.models.length > 0 && !account.models.includes(model)) {
+      await record(account, { model, stream: payload.stream === true, sessionID }, 404, startedAt)
+      return openAIError(404, `model ${model} is not available on account ${account.email}`, "model_not_available")
+    }
+    // Codex backend rejects stored responses (verified in Phase 0 spike).
+    payload.store = false
+    const bodyText = JSON.stringify(payload)
+    const reasoningEffort = typeof payload.reasoning?.effort === "string" ? payload.reasoning.effort : undefined
+    const isStream = payload.stream === true
+
+    const forward = async (token: string) =>
+      fetch(`${upstreamBase}${subpath}`, {
+        method: "POST",
+        headers: upstreamHeaders(account, token, sessionID),
+        body: bodyText,
+        signal: req.signal,
+      })
+
+    let token: string
+    try {
+      token = await refreshAccount(account)
+    } catch (err) {
+      account.disabled = err instanceof Error ? err.message : "refresh failed"
+      await record(account, { model, stream: isStream, sessionID, reasoningEffort }, 401, startedAt)
+      return openAIError(401, `CPA account ${account.email} authentication failed`, "authentication_failed")
+    }
+
+    let upstream = await forward(token)
+    if (upstream.status === 401) {
+      try {
+        token = await refreshAccount(account, true)
+        upstream = await forward(token)
+      } catch {
+        // fall through with the original 401 response
+      }
+    }
+
+    const quota = quotaFromHeaders(upstream.headers)
+    if (quota) {
+      await deps.store.saveQuota(account.id, undefined, quota).catch(() => undefined)
+      deps.onQuota?.(account)
+    }
+
+    if (upstream.body && isStream) {
+      const { stream, done } = observeStream(upstream.body, upstream.status, startedAt)
+      void done.then((obs) =>
+        record(
+          account,
+          {
+            model,
+            responseModel: obs.responseModel,
+            reasoningEffort,
+            inputTokens: obs.inputTokens,
+            outputTokens: obs.outputTokens,
+            reasoningTokens: obs.reasoningTokens,
+            cachedTokens: obs.cachedTokens,
+            totalTokens: obs.totalTokens,
+            ttftMs: obs.ttftMs,
+            latencyMs: obs.latencyMs,
+            failed: obs.failed,
+            stream: true,
+            sessionID,
+          },
+          upstream.status,
+          startedAt,
+        ),
+      )
+      return new Response(stream, {
+        status: upstream.status,
+        headers: { "content-type": upstream.headers.get("content-type") ?? "text/event-stream" },
+      })
+    }
+
+    const text = upstream.body ? await upstream.text().catch(() => "") : ""
+    let usage: Record<string, any> | undefined
+    try {
+      usage = (JSON.parse(text) as Record<string, any>).usage
+    } catch {
+      // non-JSON error body
+    }
+    await record(
+      account,
+      {
+        model,
+        reasoningEffort,
+        inputTokens: usage?.input_tokens,
+        outputTokens: usage?.output_tokens,
+        reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
+        cachedTokens: usage?.input_tokens_details?.cached_tokens,
+        totalTokens: usage?.total_tokens,
+        failed: upstream.status >= 400,
+        stream: false,
+        sessionID,
+      },
+      upstream.status,
+      startedAt,
+    )
+    return new Response(text, {
+      status: upstream.status,
+      headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
+    })
+  }
+}

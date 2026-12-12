@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "opencode-cpa-plugin",
+  "version": "0.1.0",
+  "description": "OpenCode V2 plugin: pooled ChatGPT/Codex accounts (CPA-style) with integrated usage tracking, TUI and Desktop GUI.",
+  "license": "MIT",
+  "author": "jameswright1562",
+  "homepage": "https://github.com/jameswright1562/opencode-cpa-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jameswright1562/opencode-cpa-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jameswright1562/opencode-cpa-plugin/issues"
+  },
+  "keywords": [
+    "opencode",
+    "plugin",
+    "cpa",
+    "cliproxyapi",
+    "codex",
+    "usage",
+    "quota"
+  ],
+  "type": "module",
+  "packageManager": "bun@1.3.14",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsgo -p tsconfig.json && tsgo -p tsconfig.gui.json",
+    "lint": "oxlint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "build:gui": "vite build",
+    "dev:gui": "vite build --watch",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run build:gui",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "devDependencies": {
+    "@opentui/core": "0.5.17",
+    "@opentui/solid": "0.5.17",
+    "@tsconfig/bun": "1.0.9",
+    "@types/bun": "1.4.0",
+    "@typescript/native-preview": "7.0.0-dev.20251207.1",
+    "oxlint": "1.60.0",
+    "prettier": "3.6.2",
+    "solid-js": "1.9.15",
+    "typescript": "5.8.2",
+    "vite": "7.3.6",
+    "vite-plugin-solid": "2.11.10"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "prettier": {
+    "semi": false,
+    "printWidth": 120
+  }
+}
