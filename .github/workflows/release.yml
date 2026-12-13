@@ -43,8 +43,8 @@ jobs:
           check-latest: true
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Update npm for trusted publishing
-        run: npm install --global npm@latest
+      - name: Install verified npm for trusted publishing
+        run: npm install --global npm@12.2.3
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
       - name: Prepare the next patch release for this push

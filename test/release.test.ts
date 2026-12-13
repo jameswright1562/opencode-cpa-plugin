@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { releaseMetadata } from "../scripts/release-metadata"
-import { checkPackage } from "../scripts/check-package"
+import { checkPackage, readPackReport } from "../scripts/check-package"
 import {
   compareStableVersions,
   nextPatchVersion,
@@ -122,6 +122,25 @@ const pack = {
     path,
   })),
 }
+
+test("package reports accept npm 11 arrays and npm 12 package-name maps without skipping validation", () => {
+  for (const report of [[pack], { [pack.name]: pack }]) {
+    const packed = readPackReport(JSON.stringify(report))
+    expect(packed).toEqual(pack)
+    expect(checkPackage(manifest, packed)).toBe(pack.filename)
+    const missingEntry = { ...pack, files: pack.files.filter((file) => file.path !== "dist/gui-experimental.cjs") }
+    const invalid = Array.isArray(report) ? [missingEntry] : { [pack.name]: missingEntry }
+    expect(() => checkPackage(manifest, readPackReport(JSON.stringify(invalid)))).toThrow("Missing published entry")
+  }
+})
+
+test("package reports reject empty, multi-package, and malformed JSON structures", () => {
+  for (const report of [[], {}, [pack, pack], { first: pack, second: pack }])
+    expect(() => readPackReport(JSON.stringify(report))).toThrow("Expected exactly one packed package")
+  for (const report of [null, 1, "text", { error: { message: "pack failed" } }, [null], [{ ...pack, files: [{}] }]])
+    expect(() => readPackReport(JSON.stringify(report))).toThrow("Invalid")
+  expect(() => readPackReport("not JSON")).toThrow()
+})
 
 test("release packaging requires every entry point and excludes preview, tests and unrelated data", () => {
   expect(checkPackage(manifest, pack)).toBe(pack.filename)

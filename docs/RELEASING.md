@@ -63,7 +63,9 @@ Configure a GitHub Actions trusted publisher in the npm package settings:
 - **Allowed action:** enable direct `npm publish`
 - **Distribution tags:** enable **Allow npm dist-tag** for retry repair
 
-The job uses Node 24, updates npm, and grants `id-token: write`. npm uses the
+The job uses Node 24, pins npm 12.2.3, and grants `id-token: write`. The package
+checker accepts both npm 11 array reports and npm 12 package-name map reports.
+Verify both report formats when changing the pinned npm version. npm uses the
 configured GitHub identity instead of requiring a long-lived token. Provenance
 requires a public source repository. Fully automatic releases require direct
 publishing permission, not an npm configuration that stages each release for
