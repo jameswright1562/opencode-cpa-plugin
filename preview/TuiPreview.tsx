@@ -20,7 +20,7 @@ export function TuiPreview(props: { loader: CpaDataSource; preferences: Preferen
   return (
     <div class="tui-preview">
       <h2>CPA terminal summary</h2>
-      <p>This is the actual TUI text formatter, shown in the browser for testing.</p>
+      <p>The same account summary used by the terminal, with your preview preferences applied.</p>
       <pre class="tui-summary" aria-label="CPA terminal output">
         {summary()}
       </pre>

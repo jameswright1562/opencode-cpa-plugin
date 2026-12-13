@@ -69,7 +69,11 @@ export function AccountCard(props: {
         </Show>
       </div>
 
-      <ModelList models={props.account.models} accountName={props.account.slug} mode={props.preferences.modelList} />
+      <ModelList
+        models={props.account.providerModels ?? props.account.models}
+        accountName={props.account.slug}
+        mode={props.preferences.modelList}
+      />
 
       <footer class="cpa-account-footer">
         <span class="cpa-muted">

@@ -7,6 +7,7 @@ import { Settings } from "./Settings"
 import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "../cpaData"
 import type { PreferencesSource } from "../preferences"
 import { usePreferences } from "../usePreferences"
+import type { ManagementSource } from "../managementData"
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const loader: CpaDataSource = {
@@ -34,6 +35,21 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     subscribe: (onChange) => ctx.client.rpc(Cpa).events.on("preferences.updated", onChange),
   }
 
+  const management: ManagementSource = {
+    getManagement: async () =>
+      (await ctx.client.rpc(Cpa).getManagement({})) as unknown as Awaited<
+        ReturnType<ManagementSource["getManagement"]>
+      >,
+    updateProvider: (input) => ctx.client.rpc(Cpa).updateProvider(input),
+    importAccount: (input) => ctx.client.rpc(Cpa).importAccount(input),
+    removeAccount: (input) => ctx.client.rpc(Cpa).removeAccount(input),
+    checkAccount: async (input) =>
+      (await ctx.client.rpc(Cpa).checkAccount(input)) as unknown as Awaited<
+        ReturnType<ManagementSource["checkAccount"]>
+      >,
+    subscribe: (onChange) => ctx.client.rpc(Cpa).events.on("account.updated", onChange),
+  }
+
   function DashboardView() {
     const preferences = usePreferences(preferenceSource)
 
@@ -43,7 +59,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   function SettingsView() {
     const preferences = usePreferences(preferenceSource)
 
-    return <Settings loader={loader} preferences={preferences} />
+    return <Settings loader={loader} preferences={preferences} management={management} />
   }
 
   const [healthy, setHealthy] = createSignal<number | undefined>(undefined)

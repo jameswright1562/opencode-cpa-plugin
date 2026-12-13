@@ -7,6 +7,7 @@ import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./cp
 import { useCpaData } from "./useCpaData"
 import { formatTuiSummary } from "./tuiSummary"
 import { openTuiSettings } from "./tuiSettings"
+import type { ManagementSource } from "./managementData"
 
 export default Plugin.define({
   id: "cpa.tui",
@@ -31,6 +32,16 @@ export default Plugin.define({
       setQuotaDisplay: (quotaDisplay) => rpc().setQuotaDisplay({ quotaDisplay }),
       update: (patch) => rpc().updatePreferences(patch),
       subscribe: (onChange) => rpc().events.on("preferences.updated", onChange),
+    }
+
+    const management: ManagementSource = {
+      getManagement: async () =>
+        (await rpc().getManagement({})) as unknown as Awaited<ReturnType<ManagementSource["getManagement"]>>,
+      updateProvider: (input) => rpc().updateProvider(input),
+      importAccount: (input) => rpc().importAccount(input),
+      removeAccount: (input) => rpc().removeAccount(input),
+      checkAccount: async (input) =>
+        (await rpc().checkAccount(input)) as unknown as Awaited<ReturnType<ManagementSource["checkAccount"]>>,
     }
 
     function useSummary(preferences: PreferencesController) {
@@ -97,7 +108,7 @@ export default Plugin.define({
           group: "CPA",
           palette: true,
           slash: { name: "cpa-settings" },
-          run: () => void openTuiSettings(context, preferenceSource, loader.accounts),
+          run: () => void openTuiSettings(context, preferenceSource, loader.accounts, management),
         },
       ],
     }))

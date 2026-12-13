@@ -24,6 +24,10 @@ export type AccountRecord = {
   extra?: Record<string, unknown>
   models: string[]
   disabled?: string
+  /** Runtime authentication failure, distinct from an intentional source-file disable. */
+  disabledByAuth?: boolean
+  /** Local lifecycle guard: removed accounts must never persist rotated credentials. */
+  removed?: boolean
   inflight?: Promise<string>
 }
 
@@ -122,6 +126,12 @@ export function parseAccountFile(filePath: string, raw: unknown): AccountRecord 
     source,
     extra,
     models: [],
+    disabled:
+      obj["disabled"] === true
+        ? "Disabled in account file"
+        : typeof obj["disabled"] === "string"
+          ? obj["disabled"]
+          : undefined,
   }
 }
 
@@ -189,11 +199,11 @@ export function serializeAccount(a: AccountRecord): Record<string, unknown> {
     ...core,
     ...(a.source === "siwc" ? { client_id: a.clientID } : {}),
   }
-  if (a.disabled !== undefined) merged["disabled"] = a.disabled
+  if (a.disabled !== undefined && !a.disabledByAuth) merged["disabled"] = a.disabled
   return merged
 }
 
-async function writeJSONAtomic(path: string, value: unknown) {
+export async function writeJSONAtomic(path: string, value: unknown) {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
   await writeFile(tmp, JSON.stringify(value, null, 2), { mode: 0o600 })
@@ -211,6 +221,7 @@ type TokenResponse = { access_token: string; refresh_token?: string; id_token?: 
 
 /** Single-flight refresh; persists rotated tokens before returning the new access token. */
 export function refreshAccount(a: AccountRecord, force = false): Promise<string> {
+  if (a.removed) return Promise.reject(new Error("Account removed"))
   if (a.inflight) return a.inflight
   if (!force && a.expiresAt - Date.now() > 60_000 && a.accessToken) return Promise.resolve(a.accessToken)
   a.inflight = (async () => {
@@ -223,6 +234,7 @@ export function refreshAccount(a: AccountRecord, force = false): Promise<string>
     })
     const res = await fetch(siwc ? SIWC_TOKEN_URL : LEGACY_TOKEN_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(15_000),
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body,
     })
@@ -236,7 +248,7 @@ export function refreshAccount(a: AccountRecord, force = false): Promise<string>
     if (claims.accountID) a.accountID = claims.accountID
     if (claims.planType) a.planType = claims.planType
     if (claims.email) a.email = claims.email
-    await writeJSONAtomic(a.filePath, serializeAccount(a))
+    if (!a.removed) await writeJSONAtomic(a.filePath, serializeAccount(a))
     return a.accessToken
   })().finally(() => {
     a.inflight = undefined

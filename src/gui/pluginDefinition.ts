@@ -9,11 +9,12 @@ export const definition = Plugin.define({
     en: {
       title: "CPA Usage",
       "command.open": "Open CPA dashboard",
-      "command.refresh": "Refresh CPA quotas",
+      "command.refresh": "Reload CPA data",
       "command.group": "CPA",
       "panel.title": "CPA Usage",
       "settings.title": "CPA accounts",
-      "settings.description": "ChatGPT/Codex accounts pooled by the CPA plugin, with usage tracking.",
+      "settings.description":
+        "Manage ChatGPT and Codex accounts, quota display, and shared desktop and terminal preferences.",
       "settings.accounts": "Accounts",
       "settings.refresh": "Refresh",
       "titlebar.status": "CPA accounts",

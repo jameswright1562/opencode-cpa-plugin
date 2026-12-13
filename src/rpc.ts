@@ -94,6 +94,48 @@ export const Cpa = Rpc.define({
       input: Empty,
       output: Out,
     },
+    getManagement: { input: Empty, output: Out },
+    updateProvider: {
+      input: {
+        type: "object",
+        required: ["accountID"],
+        additionalProperties: false,
+        properties: {
+          accountID: { type: "string" },
+          name: { type: "string", maxLength: 80 },
+          enabled: { type: "boolean" },
+          models: { type: "array", maxItems: 200, items: { type: "string" } },
+        },
+      },
+      output: Out,
+    },
+    importAccount: {
+      input: {
+        type: "object",
+        required: ["filePath"],
+        additionalProperties: false,
+        properties: { filePath: { type: "string" } },
+      },
+      output: Out,
+    },
+    removeAccount: {
+      input: {
+        type: "object",
+        required: ["accountID"],
+        additionalProperties: false,
+        properties: { accountID: { type: "string" } },
+      },
+      output: Out,
+    },
+    checkAccount: {
+      input: {
+        type: "object",
+        required: ["accountID"],
+        additionalProperties: false,
+        properties: { accountID: { type: "string" }, forceRefresh: { type: "boolean" } },
+      },
+      output: Out,
+    },
     updatePreferences: {
       input: {
         type: "object",

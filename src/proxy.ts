@@ -5,6 +5,7 @@ import { observeStream } from "./usage"
 
 export type ProxyDeps = {
   getAccount(slug: string): AccountRecord | undefined
+  getPolicy?(account: AccountRecord): Promise<{ enabled: boolean; models: string[] }>
   store: Store
   localToken: string
   upstreamBase?: string
@@ -49,7 +50,11 @@ export function createProxyHandler(deps: ProxyDeps) {
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url)
     if (url.pathname === "/health") {
-      return Response.json({ plugin: "cpa", pid: process.pid })
+      return Response.json({
+        plugin: "cpa",
+        pid: process.pid,
+        authenticated: req.headers.get("authorization") === `Bearer ${deps.localToken}`,
+      })
     }
     const match = url.pathname.match(/^\/v1\/acct\/([^/]+)(\/.*)$/)
     if (!match) return openAIError(404, `unknown path ${url.pathname}`)
@@ -62,11 +67,15 @@ export function createProxyHandler(deps: ProxyDeps) {
     if (req.headers.get("authorization") !== `Bearer ${deps.localToken}`) {
       return openAIError(401, "invalid local token", "invalid_api_key")
     }
+    const policy = await deps.getPolicy?.(account)
+    if (policy && !policy.enabled) return openAIError(403, "This CPA provider is disabled", "provider_disabled")
 
     if (subpath === "/models" && req.method === "GET") {
       return Response.json({
         object: "list",
-        data: account.models.map((id) => ({ id, object: "model", owned_by: "cpa" })),
+        data: account.models
+          .filter((id) => !policy?.models.length || policy.models.includes(id))
+          .map((id) => ({ id, object: "model", owned_by: "cpa" })),
       })
     }
     if (subpath !== "/responses" && subpath !== "/responses/compact") {
@@ -84,6 +93,8 @@ export function createProxyHandler(deps: ProxyDeps) {
     }
     const model = typeof payload.model === "string" ? payload.model : undefined
     if (!model) return openAIError(400, "missing model")
+    if (policy?.models.length && !policy.models.includes(model))
+      return openAIError(403, "This model is disabled in CPA provider settings", "model_disabled")
     if (account.models.length > 0 && !account.models.includes(model)) {
       await record(account, { model, stream: payload.stream === true, sessionID }, 404, startedAt)
       return openAIError(404, `model ${model} is not available on account ${account.email}`, "model_not_available")
@@ -107,6 +118,7 @@ export function createProxyHandler(deps: ProxyDeps) {
       token = await refreshAccount(account)
     } catch (err) {
       account.disabled = err instanceof Error ? err.message : "refresh failed"
+      account.disabledByAuth = true
       await record(account, { model, stream: isStream, sessionID, reasoningEffort }, 401, startedAt)
       return openAIError(401, `CPA account ${account.email} authentication failed`, "authentication_failed")
     }

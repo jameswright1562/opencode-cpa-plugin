@@ -1,4 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup, onMount } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 import { quotasByAccount } from "./quota"
 import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./cpaData"
 import type { CpaPreferences } from "./preferences"
@@ -10,7 +11,8 @@ export function useCpaData(
     preferences?: () => Pick<CpaPreferences, "range" | "refreshIntervalSeconds">
   } = {},
 ) {
-  const [accounts, setAccounts] = createSignal<CpaAccount[]>([])
+  const [accountRows, setAccountRows] = createStore<CpaAccount[]>([])
+  const accounts = () => accountRows
   const [quotas, setQuotas] = createSignal<Record<string, QuotaSnapshot>>({})
   const [total, setTotal] = createSignal<UsageTotals>()
   const [loading, setLoading] = createSignal(true)
@@ -41,7 +43,7 @@ export function useCpaData(
       batch(() => {
         setAccountLoadFailed(accountResult.status === "rejected")
         setUsageLoadFailed(usageResult.status === "rejected")
-        if (accountResult.status === "fulfilled") setAccounts(accountResult.value)
+        if (accountResult.status === "fulfilled") setAccountRows(reconcile(accountResult.value, { key: "id" }))
         else problems.push("Accounts could not be loaded. Check that the CPA server is running, then retry.")
         if (quotaResult.status === "fulfilled") setQuotas(quotasByAccount(quotaResult.value))
         else problems.push("Quota data could not be updated. Any previously loaded quotas are still shown.")
@@ -70,6 +72,12 @@ export function useCpaData(
     })
     pending = { range, promise }
     return promise
+  }
+
+  function invalidate(): Promise<boolean> {
+    // An account mutation can arrive while an older poll is in flight. Fetch again
+    // after that response instead of losing the event through reload coalescing.
+    return pending ? pending.promise.then(() => reload()) : reload()
   }
 
   async function refreshAccount(account: CpaAccount): Promise<void> {
@@ -119,7 +127,7 @@ export function useCpaData(
       if (changedRange) void reload()
       if (seconds > 0) timer = setInterval(() => void reload(), seconds * 1000)
     })
-    const unsubscribe = source.subscribe?.(() => void reload())
+    const unsubscribe = source.subscribe?.(() => void invalidate())
     onCleanup(() => {
       clearInterval(timer)
       unsubscribe?.()
@@ -140,6 +148,7 @@ export function useCpaData(
     accountErrors,
     accountStatus,
     reload,
+    invalidate,
     refreshAccount,
   }
 }

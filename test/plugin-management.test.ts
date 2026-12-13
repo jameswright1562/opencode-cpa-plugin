@@ -1,0 +1,234 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import plugin from "../src/index"
+import type { StorageLike } from "../src/store"
+
+type ProviderEntry = { info: { id: string; name: string }; models: { id: string }[] }
+type ProviderEditor = { add(entry: ProviderEntry): void }
+type RpcHandler = (input?: unknown, context?: unknown) => Promise<unknown>
+type AgentTool = { name: string; execute(input?: unknown): Promise<{ content: string }> }
+
+function memoryStorage() {
+  const values = new Map<string, unknown>()
+  const storage: StorageLike = {
+    get: async (key) => structuredClone(values.get(key)),
+    set: async (key, value) => {
+      values.set(key, structuredClone(value))
+    },
+    remove: async (key) => {
+      values.delete(key)
+    },
+    scan: async ({ prefix, after, limit = 1000 }) => {
+      const keys = [...values.keys()].filter((key) => key.startsWith(prefix) && (!after || key > after)).toSorted()
+      const page = keys.slice(0, limit)
+      return {
+        entries: page.map((key) => ({ key, value: structuredClone(values.get(key)) })),
+        next: keys.length > page.length ? page.at(-1) : undefined,
+      }
+    },
+  }
+  return storage
+}
+
+const authFile = (id: string, email: string) => ({
+  account_id: id,
+  email,
+  plan_type: "plus",
+  access_token: `FAKE-ACCESS-${id}`,
+  refresh_token: `FAKE-REFRESH-${id}`,
+  expires_at: "2099-01-01T00:00:00Z",
+})
+
+test("actual plugin setup wires synchronous providers, management RPCs, live checks and safe agent account selection", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cpa-plugin-integration-"))
+  const originalFetch = globalThis.fetch
+  let dispose: (() => void) | undefined
+  try {
+    const sourceDir = join(root, "source")
+    await mkdir(sourceDir)
+    const firstPath = join(sourceDir, "first.json")
+    const secondPath = join(root, "second.json")
+    const firstAuth = authFile("one", "first@example.test")
+    await writeFile(firstPath, JSON.stringify(firstAuth))
+    await writeFile(secondPath, JSON.stringify(authFile("two", "second@example.test")))
+    const ephemeral = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("test") })
+    const port = ephemeral.port
+    ephemeral.stop(true)
+    let usedPercent = 23
+    let quotaRejected = false
+    let quotaCalls = 0
+    const unexpectedRequests: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.startsWith("https://chatgpt.com/backend-api/codex/models?")) {
+        return Response.json({
+          models: ["gpt-small", "gpt-large"].map((slug) => ({
+            slug,
+            visibility: "list",
+            supported_in_api: true,
+            supported_reasoning_levels: [{ effort: "medium" }],
+          })),
+        })
+      }
+      if (url === "https://chatgpt.com/backend-api/wham/usage") {
+        quotaCalls += 1
+        if (quotaRejected) return new Response("FAKE-ACCESS-one upstream detail", { status: 401 })
+        return Response.json({
+          plan_type: "plus",
+          rate_limit: {
+            primary_window: { used_percent: usedPercent, reset_at: Math.floor(Date.now() / 1000) + 3600 },
+            secondary_window: { used_percent: 10, reset_at: Math.floor(Date.now() / 1000) + 86_400 },
+          },
+        })
+      }
+      unexpectedRequests.push(url)
+      throw new Error("Unexpected network request in isolated plugin test")
+    }) as typeof fetch
+
+    const storage = memoryStorage()
+    let providers: ProviderEntry[] = []
+    let providerTransform: ((editor: ProviderEditor) => unknown) | undefined
+    const transformViolations: string[] = []
+    const runProviderTransform = () => {
+      providers = []
+      let active = true
+      const result = providerTransform?.({
+        add: (entry) => {
+          if (!active) transformViolations.push("provider added after transform returned")
+          providers.push(entry)
+        },
+      })
+      active = false
+      if (result !== undefined) transformViolations.push("provider transform returned a promise or other value")
+    }
+    let handlers: Record<string, RpcHandler> = {}
+    const agentTools = new Map<string, AgentTool>()
+    const emitted: { name: string; data: unknown }[] = []
+    const context = {
+      options: { accountsDir: sourceDir, dataDir: join(root, "data"), port, timeZone: "UTC" },
+      storage,
+      provider: {
+        transform: (callback: (editor: ProviderEditor) => unknown) => {
+          providerTransform = callback
+          runProviderTransform()
+        },
+        reload: async () => runProviderTransform(),
+      },
+      model: {
+        transform: (callback: (editor: { list(id: string): unknown[] }) => unknown) => callback({ list: () => [] }),
+      },
+      session: { hook: async () => {}, prompt: async () => {} },
+      tool: {
+        transform: (callback: (editor: { namespace(value: unknown): void; add(tool: AgentTool): void }) => unknown) =>
+          callback({
+            namespace: () => {},
+            add: (tool) => {
+              agentTools.set(tool.name, tool)
+            },
+          }),
+      },
+      command: {
+        transform: (callback: (editor: { add(value: unknown): void }) => unknown) => callback({ add: () => {} }),
+      },
+      permission: { assert: async () => {} },
+      rpc: {
+        register: async (_schema: unknown, methods: Record<string, RpcHandler>) => {
+          handlers = methods
+          return {
+            events: {
+              emit: async (name: string, data: unknown) => {
+                emitted.push({ name, data })
+              },
+            },
+          }
+        },
+      },
+    }
+    dispose = await (plugin as unknown as { setup(ctx: unknown): Promise<() => void> }).setup(context)
+    const rpc = async <T>(name: string, input?: unknown): Promise<T> => {
+      expect(handlers[name]).toBeDefined()
+      return (await handlers[name](input, {
+        error: (code: string) => {
+          throw new Error(code)
+        },
+      })) as T
+    }
+    type Management = { providers: { accountID: string; name: string; enabled: boolean; models: string[] }[] }
+    type Accounts = { accounts: { id: string; slug: string; disabled?: string }[] }
+    expect(transformViolations).toEqual([])
+    expect(providers).toHaveLength(1)
+    expect(providers[0].info.id).toBe("cpa-first")
+    expect(providers[0].models.map((model) => model.id)).toEqual(["gpt-small", "gpt-large"])
+    expect((await rpc<Management>("getManagement")).providers).toEqual([
+      { accountID: "one", name: "", enabled: true, models: [] },
+    ])
+
+    await rpc("updateProvider", { accountID: "one", name: "Work account", models: ["gpt-small"] })
+    expect(providers[0].info.name).toBe("Work account")
+    expect(providers[0].models.map((model) => model.id)).toEqual(["gpt-small"])
+    await rpc("updateProvider", { accountID: "one", enabled: false })
+    expect(providers).toEqual([])
+    expect((await rpc<Accounts>("accounts")).accounts[0].disabled).toBe("Provider disabled in CPA settings")
+    await rpc("updateProvider", { accountID: "one", enabled: true })
+    expect(providers).toHaveLength(1)
+
+    expect(await rpc<{ imported: boolean }>("importAccount", { filePath: secondPath })).toEqual({ imported: true })
+    expect((await rpc<Management>("getManagement")).providers.map((entry) => entry.accountID).toSorted()).toEqual([
+      "one",
+      "two",
+    ])
+    expect(providers.map((entry) => entry.info.id).toSorted()).toEqual(["cpa-first", "cpa-second"])
+    expect(await rpc<{ removed: boolean }>("removeAccount", { accountID: "one" })).toEqual({ removed: true })
+    expect((await rpc<Accounts>("accounts")).accounts.map((entry) => entry.id)).toEqual(["two"])
+    expect(providers.map((entry) => entry.info.id)).toEqual(["cpa-second"])
+    expect(await Bun.file(firstPath).json()).toEqual(firstAuth)
+    expect(await rpc<{ imported: boolean }>("importAccount", { filePath: firstPath })).toEqual({ imported: true })
+    expect((await rpc<Accounts>("accounts")).accounts.find((entry) => entry.id === "one")?.slug).toBe("first")
+    expect(providers.find((entry) => entry.info.id === "cpa-first")?.info.name).toBe("Work account")
+
+    usedPercent = 41
+    const check = await rpc<{ credentials: string; quota: string; snapshot: { windows: { usedPercent: number }[] } }>(
+      "checkAccount",
+      { accountID: "one" },
+    )
+    expect(check.credentials).toBe("valid")
+    expect(check.quota).toBe("updated")
+    expect(check.snapshot.windows[0].usedPercent).toBe(41)
+    expect(JSON.stringify(check)).not.toContain("FAKE-ACCESS")
+    const tool = agentTools.get("account_usage")
+    expect(tool).toBeDefined()
+    const before = quotaCalls
+    const selection = await tool!.execute({ model: "gpt-small" })
+    const report = JSON.parse(selection.content) as {
+      accounts: { accountID: string; eligible: boolean; selectedModelID: string; quota: { refreshStatus: string } }[]
+      recommendation: { modelID: string } | null
+    }
+    expect(quotaCalls).toBeGreaterThan(before)
+    expect(report.accounts).toHaveLength(2)
+    expect(report.accounts.every((entry) => entry.eligible && entry.quota.refreshStatus === "updated")).toBe(true)
+    expect(report.accounts.find((entry) => entry.accountID === "one")?.selectedModelID).toBe("cpa-first/gpt-small")
+    expect(report.recommendation?.modelID).toMatch(/^cpa-(first|second)\/gpt-small$/)
+    expect(selection.content).not.toContain("FAKE-ACCESS")
+    expect(selection.content).not.toContain("FAKE-REFRESH")
+    expect(selection.content).not.toContain("@example.test")
+    expect(selection.content).not.toContain((await storage.get("proxyToken")) as string)
+
+    quotaRejected = true
+    const rejected = await rpc<{ credentials: string; quota: string }>("checkAccount", { accountID: "one" })
+    expect(rejected.credentials).toBe("error")
+    expect(rejected.quota).toBe("error")
+    expect(JSON.stringify(rejected)).not.toContain("upstream detail")
+    expect(
+      (JSON.parse((await tool!.execute({ model: "gpt-small" })).content) as { recommendation: unknown }).recommendation,
+    ).toBeNull()
+    expect(emitted.some((event) => event.name === "account.updated")).toBe(true)
+    expect(transformViolations).toEqual([])
+    expect(unexpectedRequests).toEqual([])
+  } finally {
+    dispose?.()
+    globalThis.fetch = originalFetch
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -3,7 +3,14 @@ import { watch } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { loadAccountsDir, refreshAccount, type AccountRecord } from "./accounts"
+import { refreshAccount, type AccountRecord } from "./accounts"
+import { createAccountManager, checkAccountHealth } from "./accountManagement"
+import {
+  ACCOUNT_USAGE_TOOL_DESCRIPTION,
+  ACCOUNT_USAGE_TOOL_INPUT,
+  createAccountUsageReport,
+  type AccountUsageInput,
+} from "./accountUsage"
 import { discoverModels, fetchWhamUsage, type DiscoveredModel } from "./codex"
 import { createProxyHandler } from "./proxy"
 import { Cpa } from "./rpc"
@@ -66,7 +73,8 @@ export default Plugin.define({
       typeof ctx.options.dataDir === "string"
         ? join(ctx.options.dataDir, "accounts")
         : join(homedir(), ".local", "share", "opencode", "cpa-plugin", "accounts")
-    let accounts: AccountRecord[] = await loadAccountsDir(accountsDir, copyDir)
+    const accountManager = createAccountManager({ storage: ctx.storage, sourceDir: accountsDir, copyDir })
+    let accounts: AccountRecord[] = await accountManager.load()
     const bySlug = new Map(accounts.map((a) => [a.slug, a]))
     const catalogs = new Map<string, DiscoveredModel[]>()
 
@@ -85,6 +93,7 @@ export default Plugin.define({
 
     const handler = createProxyHandler({
       getAccount: (slug) => bySlug.get(slug),
+      getPolicy: (account) => accountManager.getProvider(account.id),
       store,
       localToken,
       onUsage: (account, event) => void emitUsage(account.id, event.model),
@@ -97,10 +106,16 @@ export default Plugin.define({
       server = Bun.serve({ port, hostname: "127.0.0.1", fetch: handler })
       owned = true
     } catch {
-      const health = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined)
-      const data = (await health?.json().catch(() => undefined)) as { plugin?: string } | undefined
-      if (data?.plugin !== "cpa") {
-        throw new Error(`[cpa] port ${port} is taken by another process; set the plugin port option`)
+      const health = await fetch(`http://127.0.0.1:${port}/health`, {
+        headers: { authorization: `Bearer ${localToken}` },
+      }).catch(() => undefined)
+      const data = (await health?.json().catch(() => undefined)) as
+        | { plugin?: string; authenticated?: boolean }
+        | undefined
+      if (data?.plugin !== "cpa" || !data.authenticated) {
+        throw new Error(
+          `[cpa] port ${port} is used by another process or CPA configuration; restart OpenCode or set a different plugin port`,
+        )
       }
     }
 
@@ -148,19 +163,29 @@ export default Plugin.define({
     }
 
     async function reloadProviders() {
+      providerSettings = new Map(
+        (await accountManager.getProviders()).providers.map((provider) => [provider.accountID, provider]),
+      )
       await ctx.provider.reload()
     }
 
+    let providerSettings = new Map(
+      (await accountManager.getProviders()).providers.map((provider) => [provider.accountID, provider]),
+    )
     await ctx.provider.transform((editor) => {
       for (const account of accounts) {
         if (account.disabled) continue
-        const catalog = catalogs.get(account.id) ?? []
+        const provider = providerSettings.get(account.id)
+        if (!provider?.enabled) continue
+        const catalog = (catalogs.get(account.id) ?? []).filter(
+          (model) => !provider.models.length || provider.models.includes(model.id),
+        )
         if (catalog.length === 0) continue
         const providerID = slugProviderID(account.slug)
         editor.add({
           info: {
             ...Provider.Info.empty(providerID),
-            name: `CPA · ${account.email} (${account.planType})`,
+            name: provider.name || `CPA · ${account.email} (${account.planType})`,
             package: "@opencode/ai/providers/openai-compatible/responses",
             settings: { baseURL: `http://127.0.0.1:${port}/v1/acct/${account.slug}`, apiKey: localToken },
           },
@@ -189,11 +214,107 @@ export default Plugin.define({
 
     const daysAgo = (days: number) => Date.now() - days * 86_400_000
 
+    async function applyAccounts(next: AccountRecord[]) {
+      accounts = next
+      for (const id of catalogs.keys()) if (!accounts.some((account) => account.id === id)) catalogs.delete(id)
+      bySlug.clear()
+      for (const account of accounts) bySlug.set(account.slug, account)
+      for (const account of accounts) {
+        if (catalogs.has(account.id)) {
+          account.models = catalogs.get(account.id)!.map((model) => model.id)
+          continue
+        }
+        if (owned) await discover(account)
+        else {
+          const detail = await store.modelsDetail(account.id)
+          const models = detail.length ? detail : FALLBACK_MODELS
+          catalogs.set(account.id, models)
+          account.models = models.map((model) => model.id)
+        }
+      }
+      await reloadProviders()
+      await emitAccount("", "accounts")
+    }
+
+    async function checkAccount(account: AccountRecord, forceRefresh = false) {
+      const wasDisabled = account.disabled
+      const result = await checkAccountHealth(account, store, { forceRefresh })
+      if (wasDisabled !== account.disabled) await reloadProviders()
+      await emitAccount(account.id, result.quota === "updated" ? "quota" : "check_failed")
+      return result
+    }
+
+    async function safeAccounts() {
+      return Promise.all(
+        accounts.map(async (account) => {
+          const provider = await accountManager.getProvider(account.id)
+          return {
+            id: account.id,
+            slug: account.slug,
+            email: account.email,
+            planType: account.planType,
+            disabled: account.disabled || (!provider.enabled ? "Provider disabled in CPA settings" : undefined),
+            models: account.models,
+            providerModels: account.models.filter(
+              (model) => !provider.models.length || provider.models.includes(model),
+            ),
+            expiresAt: account.expiresAt,
+          }
+        }),
+      )
+    }
+
     await ctx.tool.transform((editor) => {
-      editor.namespace({ name: "cpa", description: "CPA pooled-account usage, quotas and request events" })
+      editor.namespace({
+        name: "cpa",
+        description: "Inspect ChatGPT and Codex accounts, recorded usage, quota snapshots, and request history.",
+      })
+      editor.add({
+        name: "account_usage",
+        description: ACCOUNT_USAGE_TOOL_DESCRIPTION,
+        input: ACCOUNT_USAGE_TOOL_INPUT,
+        options: { namespace: "cpa" },
+        execute: async (raw: unknown) => {
+          const effectiveAccounts = await Promise.all(
+            accounts.map(async (account) => {
+              const provider = await accountManager.getProvider(account.id)
+              return {
+                id: account.id,
+                slug: account.slug,
+                planType: account.planType,
+                disabled: account.disabled,
+                providerEnabled: provider.enabled,
+                models: account.models.filter((model) => !provider.models.length || provider.models.includes(model)),
+              }
+            }),
+          )
+          return {
+            content: JSON.stringify(
+              await createAccountUsageReport({
+                accounts: effectiveAccounts,
+                store,
+                input: (raw ?? {}) as AccountUsageInput,
+                refreshQuotas: async () => {
+                  const results = []
+                  for (const account of accounts) {
+                    const provider = await accountManager.getProvider(account.id)
+                    if (account.disabled || !provider.enabled) continue
+                    const checked = await checkAccount(account)
+                    results.push({ accountID: account.id, ok: checked.quota === "updated" })
+                  }
+                  return results
+                },
+              }),
+              null,
+              1,
+            ),
+          }
+        },
+      })
       editor.add({
         name: "usage_overview",
-        description: "Token usage totals and per-model breakdown for a recent range (days).",
+        description:
+          "Summarize recorded requests, tokens, failures, and estimated costs by model and day. Defaults to the last 7 days.",
         input: { type: "object", additionalProperties: false, properties: { days: { type: "number" } } },
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
@@ -203,7 +324,8 @@ export default Plugin.define({
       })
       editor.add({
         name: "usage_by_account",
-        description: "Token usage totals grouped by CPA/OpenAI account for a recent range (days).",
+        description:
+          "Compare recorded requests, tokens, failures, and estimated costs across accounts. Defaults to the last 7 days.",
         input: { type: "object", additionalProperties: false, properties: { days: { type: "number" } } },
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
@@ -213,7 +335,8 @@ export default Plugin.define({
       })
       editor.add({
         name: "quota_status",
-        description: "Latest Codex quota windows (5h/weekly and per-model) per account.",
+        description:
+          "Read the latest stored quota windows, percentages used, and reset times. Optionally filter by account; this does not fetch a live upstream reading.",
         input: { type: "object", additionalProperties: false, properties: { accountID: { type: "string" } } },
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
@@ -223,7 +346,8 @@ export default Plugin.define({
       })
       editor.add({
         name: "request_events",
-        description: "Recent proxied request events (model, tokens, latency, status).",
+        description:
+          "Inspect proxied requests from the last 7 days, including model, tokens, latency, and failure status. Supports account, model, and failure filters; returns 20 events by default.",
         input: {
           type: "object",
           additionalProperties: false,
@@ -248,19 +372,13 @@ export default Plugin.define({
       })
       editor.add({
         name: "accounts_list",
-        description: "Configured CPA accounts: email, plan, state and available models (never tokens).",
+        description:
+          "List connected accounts with their IDs, names, emails, plans, status, and available models. Sign-in tokens are never returned.",
         input: { type: "object", additionalProperties: false },
         options: { namespace: "cpa" },
         execute: async () => ({
           content: JSON.stringify(
-            accounts.map((a) => ({
-              id: a.id,
-              slug: a.slug,
-              email: a.email,
-              planType: a.planType,
-              disabled: a.disabled,
-              models: a.models,
-            })),
+            (await safeAccounts()).map((account) => ({ ...account, models: account.providerModels })),
             null,
             1,
           ),
@@ -268,7 +386,8 @@ export default Plugin.define({
       })
       editor.add({
         name: "account_refresh",
-        description: "Force-refresh an account's OAuth tokens and quota. Requires approval.",
+        description:
+          "Refresh an account's sign-in credentials and available models. Requires approval; quota snapshots update separately.",
         input: {
           type: "object",
           required: ["accountID"],
@@ -299,12 +418,12 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "cpa-report",
-        description: "Summarize CPA usage and quota for the last 7 days",
+        description: "Summarize account usage over the last 7 days and the latest quota snapshots",
         execute: async ({ sessionID, prompt, delivery }) => {
           await ctx.session.prompt({
             ...prompt,
             sessionID,
-            text: "Use the cpa usage_overview, usage_by_account and quota_status tools and summarize my CPA/OpenAI account usage and remaining quotas. ${prompt.text}",
+            text: `Use the cpa account_usage tool to check all accounts, token usage, remaining quotas, and reset times. Summarize the results. ${prompt.text}`,
             delivery,
           })
         },
@@ -312,6 +431,27 @@ export default Plugin.define({
     })
 
     const registration = await ctx.rpc.register(Cpa, {
+      getManagement: async () => json(await accountManager.getProviders()) as never,
+      updateProvider: async (raw: unknown) => {
+        const next = await accountManager.updateProvider(raw as Parameters<typeof accountManager.updateProvider>[0])
+        await reloadProviders()
+        await emitAccount(next.accountID, "provider")
+        return json(next) as never
+      },
+      importAccount: async (raw: unknown) => {
+        await applyAccounts(await accountManager.importAccount(raw as { filePath: string }))
+        return { imported: true } as never
+      },
+      removeAccount: async (raw: unknown) => {
+        await applyAccounts(await accountManager.removeAccount(raw as { accountID: string }))
+        return { removed: true } as never
+      },
+      checkAccount: async (raw: unknown) => {
+        const input = raw as { accountID: string; forceRefresh?: boolean }
+        const account = accounts.find((row) => row.id === input.accountID)
+        if (!account) throw new Error("Account not found")
+        return json(await checkAccount(account, input.forceRefresh)) as never
+      },
       overview: async (raw: unknown) => {
         const input = (raw ?? {}) as { from?: string; to?: string; range?: CpaPreferences["range"] }
         if (input.range)
@@ -323,18 +463,7 @@ export default Plugin.define({
           ),
         ) as never
       },
-      accounts: async () =>
-        json({
-          accounts: accounts.map((a) => ({
-            id: a.id,
-            slug: a.slug,
-            email: a.email,
-            planType: a.planType,
-            disabled: a.disabled,
-            models: a.models,
-            expiresAt: a.expiresAt,
-          })),
-        }) as never,
+      accounts: async () => json({ accounts: await safeAccounts() }) as never,
       quota: async (raw: unknown, context: any) => {
         const input = (raw ?? {}) as AccountInput
         if (input.accountID && !accounts.some((a) => a.id === input.accountID)) {
@@ -357,7 +486,9 @@ export default Plugin.define({
         const input = raw as { accountID: string }
         const account = accounts.find((a) => a.id === input.accountID)
         if (!account) return context.error("not_found", "account not found", { accountID: input.accountID })
-        await refreshAccount(account, true)
+        const checked = await checkAccount(account)
+        if (checked.credentials === "error" || checked.quota === "error")
+          throw new Error(checked.message ?? "Account check failed")
         await discover(account)
         await reloadProviders()
         await emitAccount(account.id, "refreshed")
@@ -401,26 +532,58 @@ export default Plugin.define({
 
     const timers: ReturnType<typeof setInterval>[] = []
     let watcher: ReturnType<typeof watch> | undefined
+    let watchTimer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+    let syncing = false
+    let managementFingerprint = ""
+    async function syncAccounts() {
+      if (disposed || syncing) return
+      syncing = true
+      try {
+        const next = await accountManager.load()
+        const providers = await accountManager.getProviders()
+        const fingerprint = JSON.stringify([
+          next.map((account) => [account.id, account.slug, account.disabled]),
+          providers,
+        ])
+        if (!disposed && fingerprint !== managementFingerprint) {
+          managementFingerprint = fingerprint
+          await applyAccounts(next)
+        }
+      } catch {
+        // Keep the last working state; transient filesystem failures retry next tick.
+      } finally {
+        syncing = false
+      }
+    }
+    timers.push(setInterval(() => void syncAccounts(), 10_000))
     if (!owned) {
       // Adopter: the owner instance discovers catalogs into KV; mirror them here.
       timers.push(
         setInterval(async () => {
-          let changed = false
-          for (const account of accounts) {
-            const detail = await store.modelsDetail(account.id)
-            if (detail.length > 0 && detail.map((m) => m.id).join() !== account.models.join()) {
-              catalogs.set(account.id, detail)
-              account.models = detail.map((m) => m.id)
-              changed = true
+          if (disposed) return
+          try {
+            let changed = false
+            for (const account of accounts) {
+              if (disposed) return
+              const detail = await store.modelsDetail(account.id)
+              if (detail.length > 0 && detail.map((m) => m.id).join() !== account.models.join()) {
+                catalogs.set(account.id, detail)
+                account.models = detail.map((m) => m.id)
+                changed = true
+              }
             }
+            if (changed && !disposed) await reloadProviders()
+          } catch {
+            /* Retry catalog mirroring next tick. */
           }
-          if (changed) await reloadProviders()
         }, 60_000),
       )
     }
     if (owned) {
       const pollQuota = async () => {
         for (const account of accounts) {
+          if (disposed) return
           if (account.disabled) continue
           try {
             const token = await refreshAccount(account)
@@ -438,30 +601,35 @@ export default Plugin.define({
       timers.push(setInterval(() => void pollQuota(), 60_000))
       timers.push(
         setInterval(async () => {
-          for (const account of accounts) await discover(account)
-          await reloadProviders()
+          try {
+            for (const account of accounts) {
+              if (disposed) return
+              await discover(account)
+            }
+            if (!disposed) await reloadProviders()
+          } catch {
+            /* Retry discovery next tick. */
+          }
         }, 15 * 60_000),
       )
-      let watchTimer: ReturnType<typeof setTimeout> | undefined
-      watcher = watch(accountsDir, () => {
-        clearTimeout(watchTimer)
-        watchTimer = setTimeout(async () => {
-          const fresh = await loadAccountsDir(accountsDir, copyDir)
-          accounts = fresh.map((next) => {
-            const prev = bySlug.get(next.slug)
-            if (prev) next.models = prev.models
-            return next
-          })
-          bySlug.clear()
-          for (const account of accounts) bySlug.set(account.slug, account)
-          for (const account of accounts) if (!catalogs.has(account.id)) await discover(account)
-          await reloadProviders()
-        }, 300)
-      })
+      try {
+        watcher = watch(accountsDir, () => {
+          clearTimeout(watchTimer)
+          watchTimer = setTimeout(() => void syncAccounts(), 300)
+        })
+        watcher.on("error", () => {
+          watcher?.close()
+          watcher = undefined
+        })
+      } catch {
+        // An account can be imported without an existing source folder. Polling finds later additions.
+      }
     }
 
     console.log(`[cpa] loaded (${accounts.length} accounts, proxy ${owned ? "owned" : "adopted"} on :${port})`)
     return () => {
+      disposed = true
+      clearTimeout(watchTimer)
       for (const timer of timers) clearInterval(timer)
       watcher?.close()
       if (owned) server?.stop(true)

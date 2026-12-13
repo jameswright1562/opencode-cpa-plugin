@@ -41,6 +41,34 @@ function fixtureAccount() {
   return account
 }
 
+test("provider policies block disabled accounts and restricted models before forwarding", async () => {
+  const account = fixtureAccount()
+  let enabled = false
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    getPolicy: async () => ({ enabled, models: ["allowed"] }),
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+  })
+  const request = (model: string) =>
+    new Request("http://localhost/v1/acct/tester/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer local-token", "content-type": "application/json" },
+      body: JSON.stringify({ model }),
+    })
+  expect((await handler(request("gpt-test"))).status).toBe(403)
+  enabled = true
+  expect((await handler(request("gpt-test"))).status).toBe(403)
+  const listed = await handler(
+    new Request("http://localhost/v1/acct/tester/models", { headers: { authorization: "Bearer local-token" } }),
+  )
+  expect((await listed.json()).data).toEqual([])
+  const health = await handler(
+    new Request("http://localhost/health", { headers: { authorization: "Bearer local-token" } }),
+  )
+  expect((await health.json()).authenticated).toBe(true)
+})
+
 async function setup() {
   const store = createStore(fakeStorage(), { timeZone: "UTC" })
   await store.setPrice("gpt-test", { inputPer1M: 1, outputPer1M: 2, cacheReadPer1M: 0.1 })

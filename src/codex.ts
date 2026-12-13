@@ -36,6 +36,7 @@ type RemoteModel = {
  */
 export async function discoverModels(account: AccountRecord, token: string): Promise<DiscoveredModel[]> {
   const res = await fetch(`${UPSTREAM_BASE}/models?client_version=${CLIENT_VERSION}`, {
+    signal: AbortSignal.timeout(15_000),
     headers: upstreamHeaders(account, token),
   })
   if (!res.ok) return []
@@ -58,7 +59,10 @@ export async function fetchWhamUsage(
 ): Promise<
   { snapshot: QuotaSnapshot; availability: Record<string, { available: boolean; availableAt?: string }> } | undefined
 > {
-  const res = await fetch(WHAM_USAGE_URL, { headers: upstreamHeaders(account, token) })
+  const res = await fetch(WHAM_USAGE_URL, {
+    headers: upstreamHeaders(account, token),
+    signal: AbortSignal.timeout(15_000),
+  })
   if (!res.ok) return undefined
   const data = (await res.json()) as Record<string, any>
   const limit = data.rate_limit ?? {}

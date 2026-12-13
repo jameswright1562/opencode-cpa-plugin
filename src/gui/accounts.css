@@ -493,6 +493,51 @@
   margin-top: 16px;
   font-size: 11px;
 }
+.cpa-provider-editor {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 12px;
+}
+.cpa-provider-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.cpa-provider-name {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.cpa-model-choices {
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 6px;
+  margin: 12px 0;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.cpa-model-choices label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.cpa-management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+.cpa-view .cpa-button.is-danger {
+  color: light-dark(#a03c45, #ffa0a7);
+}
+.cpa-removal-confirm {
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid color-mix(in srgb, #bf4b56 50%, transparent);
+  border-radius: 6px;
+}
 @container (max-width: 340px) {
   .cpa-account {
     padding: 14px;

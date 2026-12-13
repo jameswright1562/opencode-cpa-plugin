@@ -1,7 +1,9 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import type { CpaAccount } from "./cpaData"
 import { DEFAULT_PREFERENCES, parsePreferences, type CpaPreferences, type PreferencesSource } from "./preferences"
-import { accountDisplayName } from "./accountPreferences"
+import { accountDisplayName, usagePeriodLabel } from "./accountPreferences"
+import type { ManagementSource } from "./managementData"
+import { openTuiManagement } from "./tuiManagement"
 
 type Setting =
   | "range"
@@ -15,11 +17,13 @@ type Setting =
   | "thresholds"
   | "accounts"
   | "reset"
+  | "management"
 
 export async function openTuiSettings(
   context: Pick<Plugin.Context, "ui">,
   source: PreferencesSource,
   loadAccounts: () => Promise<CpaAccount[]>,
+  management?: ManagementSource,
 ): Promise<void> {
   const ui = context.ui
   try {
@@ -27,10 +31,33 @@ export async function openTuiSettings(
     const setting = await ui.dialog.select<Setting>({
       title: "CPA settings",
       options: [
-        { title: "Usage period", value: "range", description: current.range },
-        { title: "Quota display", value: "quotaDisplay", description: current.quotaDisplay },
-        { title: "Model lists", value: "modelList", description: current.modelList },
-        { title: "Account order", value: "accountSort", description: current.accountSort },
+        ...(management
+          ? [
+              {
+                title: "Providers, accounts, and live checks",
+                value: "management" as const,
+                description: "Import, remove, configure, or check an account",
+              },
+            ]
+          : []),
+        { title: "Usage period", value: "range", description: usagePeriodLabel(current.range) },
+        {
+          title: "Quota display",
+          value: "quotaDisplay",
+          description: current.quotaDisplay === "used" ? "Percentage used" : "Percentage remaining",
+        },
+        {
+          title: "Model lists",
+          value: "modelList",
+          description: { expanded: "Model names", collapsed: "Model count", hidden: "Hidden" }[current.modelList],
+        },
+        {
+          title: "Account order",
+          value: "accountSort",
+          description: { original: "Original order", name: "Display name", quota: "Lowest quota usage" }[
+            current.accountSort
+          ],
+        },
         {
           title: "Automatic refresh",
           value: "refreshIntervalSeconds",
@@ -55,6 +82,10 @@ export async function openTuiSettings(
       ],
     })
     if (!setting) return
+    if (setting === "management" && management) {
+      await openTuiManagement(context, management, loadAccounts)
+      return
+    }
     async function choose<T>(dialogTitle: string, selected: T, choices: readonly (readonly [T, string])[]) {
       return ui.dialog.select<T>({
         title: dialogTitle,

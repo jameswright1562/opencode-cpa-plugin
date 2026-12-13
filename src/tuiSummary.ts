@@ -51,7 +51,7 @@ export function formatTuiSummary(input: {
     }
     if (input.preferences.modelList !== "hidden")
       lines.push(
-        `  Models: ${input.preferences.modelList === "collapsed" ? account.models.length : account.models.length ? account.models.join(", ") : "none discovered"}`,
+        `  Models: ${input.preferences.modelList === "collapsed" ? (account.providerModels ?? account.models).length : (account.providerModels ?? account.models).length ? (account.providerModels ?? account.models).join(", ") : "none exposed"}`,
       )
   }
   lines.push(

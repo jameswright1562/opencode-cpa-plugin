@@ -11,7 +11,7 @@ export function Dashboard(props: {
     <AccountsPage
       loader={props.loader}
       title="CPA Usage"
-      description="Your accounts, usage, and available quota."
+      description="Track account usage, quota limits, and reset times."
       showUsage
       scrollable
       preferences={props.preferences}

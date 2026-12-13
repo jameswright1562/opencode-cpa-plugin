@@ -1,6 +1,8 @@
 name: Release to npm
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -20,20 +22,20 @@ permissions:
 concurrency:
   group: npm-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
           fetch-depth: 0
-          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v7
         with:
@@ -41,31 +43,68 @@ jobs:
           check-latest: true
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - name: Update npm for trusted publishing
+        run: npm install --global npm@latest
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Prepare the next patch release for this push
+        if: github.event_name == 'push'
+        id: automatic
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: bun run scripts/release-automation.ts prepare
       - name: Validate version tag and release channel
         id: metadata
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_TAG: ${{ steps.automatic.outputs.tag || github.event.release.tag_name || inputs.tag }}
           RELEASE_PRERELEASE: ${{ github.event_name == 'release' && format('{0}', github.event.release.prerelease) || '' }}
         run: bun run scripts/release-metadata.ts
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
       - name: Format, lint, typecheck and build plugin
         run: bun run check
       - name: Run tests
         run: bun test
+      - name: Build browser preview
+        run: bun run build:preview
       - name: Pack and verify the exact npm archive
         id: pack
         run: |
           npm pack --ignore-scripts --json > npm-pack.json
           bun run scripts/check-package.ts npm-pack.json
+      - name: Check whether this version was already published
+        id: publication
+        run: bun run scripts/release-automation.ts state
+      - name: Push the validated automatic version tag
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ steps.automatic.outputs.tag }}
+        run: git push origin "refs/tags/$RELEASE_TAG"
       - name: Publish verified archive
-        if: github.event_name == 'release' || !inputs.dry_run
+        if: (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && steps.publication.outputs.already_published != 'true'
         env:
           PACKAGE_FILE: ${{ steps.pack.outputs.filename }}
           DIST_TAG: ${{ steps.metadata.outputs.dist_tag }}
           # Optional bootstrap token. npm prefers configured OIDC trusted publishing.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "$PACKAGE_FILE" --access public --provenance --tag "$DIST_TAG"
+      - name: Restore the distribution tag when retrying an existing version
+        if: (github.event_name != 'workflow_dispatch' || !inputs.dry_run) && steps.publication.outputs.repair_tag == 'true'
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+          DIST_TAG: ${{ steps.metadata.outputs.dist_tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm dist-tag add "opencode-cpa-plugin@$VERSION" "$DIST_TAG"
+      - name: Verify npm version and distribution tag
+        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        run: bun run scripts/release-automation.ts verify
+      - name: Create the automatic GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.automatic.outputs.tag }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes --verify-tag
+          fi
       - name: Release summary
         env:
           PACKAGE_FILE: ${{ steps.pack.outputs.filename }}

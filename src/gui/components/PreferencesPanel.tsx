@@ -37,7 +37,7 @@ export function PreferencesPanel(props: { preferences: PreferencesController }) 
       </div>
       <PreferenceSelect
         label="Usage period"
-        description="The reporting period for dashboard and terminal totals."
+        description="Choose how many calendar days to include in desktop and terminal usage totals."
         value={prefs().range}
         disabled={busy()}
         options={[
@@ -60,7 +60,7 @@ export function PreferencesPanel(props: { preferences: PreferencesController }) 
       />
       <PreferenceSelect
         label="Model lists"
-        description="Collapse long model lists to keep account cards easier to scan."
+        description="Show model names, keep a collapsible list, or hide the list from account cards."
         value={prefs().modelList}
         disabled={busy()}
         options={[
@@ -72,7 +72,7 @@ export function PreferencesPanel(props: { preferences: PreferencesController }) 
       />
       <PreferenceSelect
         label="Account order"
-        description="Applies to the GUI and terminal dashboards."
+        description="Sort by display name or quota usage, or keep the original account order."
         value={prefs().accountSort}
         disabled={busy()}
         options={[
@@ -84,7 +84,7 @@ export function PreferencesPanel(props: { preferences: PreferencesController }) 
       />
       <PreferenceSelect
         label="Automatic refresh"
-        description="Reload stored data periodically. Live server events still update it when polling is off."
+        description="Choose how often to reload stored usage and quotas. Live updates continue when polling is off."
         value={String(prefs().refreshIntervalSeconds)}
         disabled={busy()}
         options={[
@@ -108,14 +108,14 @@ export function PreferencesPanel(props: { preferences: PreferencesController }) 
       />
       <PreferenceToggle
         label="Hide email addresses"
-        description="Keep account names visible without showing email addresses."
+        description="Hide emails on the desktop and in the terminal while keeping account names visible."
         checked={prefs().hideEmails}
         disabled={busy()}
         onChange={(hideEmails) => props.preferences.update({ hideEmails })}
       />
       <PreferenceToggle
         label="Show disabled accounts"
-        description="Settings always lists every account so none become inaccessible."
+        description="Include disabled accounts on dashboards. They always remain available here in Settings."
         checked={prefs().showDisabledAccounts}
         disabled={busy()}
         onChange={(showDisabledAccounts) => props.preferences.update({ showDisabledAccounts })}

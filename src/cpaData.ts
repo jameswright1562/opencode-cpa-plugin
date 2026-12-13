@@ -6,6 +6,8 @@ export type CpaAccount = {
   planType: string
   disabled?: string
   models: string[]
+  /** Discovered models permitted by provider settings; all models remain available to the editor. */
+  providerModels?: string[]
   expiresAt?: number
 }
 

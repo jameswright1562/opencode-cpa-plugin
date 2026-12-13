@@ -5,6 +5,7 @@ import { createMockLoader, scenarios, type Scenario } from "./mockCpaData"
 import { createPreviewPreferencesSource } from "./previewPreferences"
 import { usePreferences } from "../src/usePreferences"
 import { TuiPreview } from "./TuiPreview"
+import { createPreviewManagement } from "./previewManagement"
 import "./playground.css"
 
 export function Playground() {
@@ -28,7 +29,7 @@ export function Playground() {
     <main class="playground">
       <header class="intro">
         <h1>CPA component playground</h1>
-        <p>Real CPA components with synthetic data. No OpenCode server or account credentials needed.</p>
+        <p>Preview the desktop dashboard, account settings, and terminal summary using demo accounts.</p>
       </header>
 
       <section class="controls" aria-label="Preview controls">
@@ -80,7 +81,7 @@ export function Playground() {
         >
           <Show when={scenario()} keyed>
             {(selected) => {
-              const loader = createMockLoader(selected)
+              const { loader, management } = createPreviewManagement(createMockLoader(selected))
               return (
                 <Show
                   when={component() === "tui"}
@@ -95,7 +96,7 @@ export function Playground() {
                         />
                       }
                     >
-                      <Settings loader={loader} preferences={preferences} />
+                      <Settings loader={loader} preferences={preferences} management={management} />
                     </Show>
                   }
                 >
@@ -108,11 +109,11 @@ export function Playground() {
       </section>
 
       <footer>
-        <p>Change preferences in CPA Settings. They apply to all preview views and persist across reloads and tabs.</p>
+        <p>Preferences apply to every preview view and are saved in this browser, separately from OpenCode.</p>
         <p>Edit the component source to see live updates. Dashboard starts at 420 px; Settings starts at 820 px.</p>
         <p>
-          Both views use the same real account components and styles. All accounts and refresh actions here are
-          simulated.
+          The desktop views use the real account components. The terminal preview uses the shared text formatter.
+          Account data and refresh actions are simulated; no sign-in credentials are required.
         </p>
       </footer>
     </main>

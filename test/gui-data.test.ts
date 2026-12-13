@@ -31,6 +31,31 @@ function model(loader: CpaDataSource) {
   return createRoot((dispose) => ({ data: useCpaData(loader, { includeUsage: true }), dispose }))
 }
 
+test("account mutations arriving during an older poll trigger a fresh follow-up read", async () => {
+  let finish: (value: CpaAccount[]) => void = () => undefined
+  let calls = 0
+  const loader = source({
+    accounts: () =>
+      ++calls === 1
+        ? new Promise((resolve) => {
+            finish = resolve
+          })
+        : Promise.resolve([]),
+  })
+  const { data, dispose } = model(loader)
+  try {
+    const older = data.reload()
+    const changed = data.invalidate()
+    finish([account])
+    await older
+    await changed
+    expect(calls).toBe(2)
+    expect(data.accounts()).toEqual([])
+  } finally {
+    dispose()
+  }
+})
+
 test("account-wide quotas take precedence over model-specific scans and stale snapshots", () => {
   const accountWide = snapshot("quota/latest/one/", 5)
   const rows = [
