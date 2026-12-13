@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { formatReset, quotaPercent, quotasByAccount } from "../src/gui/quota"
-import { useCpaData } from "../src/gui/useCpaData"
-import type { CpaAccount, CpaDataSource, QuotaSnapshot } from "../src/gui/types"
+import { formatReset, quotaPercent, quotasByAccount } from "../src/quota"
+import { useCpaData } from "../src/useCpaData"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot } from "../src/cpaData"
 
 const account: CpaAccount = {
   id: "one",
@@ -191,4 +191,33 @@ test("disposing a view ignores an outstanding account response", async () => {
   finish([account])
   expect(await loading).toBe(false)
   expect(data.accounts()).toEqual([])
+})
+
+test("changing reporting period ignores older responses and passes the selected period to the server", async () => {
+  let range: "today" | "7d" | "30d" = "7d"
+  let finishOld!: (value: { total: { requests: number; totalTokens: number; failed: number } }) => void
+  const loader = source({
+    overview: (selected) =>
+      selected === "7d"
+        ? new Promise((resolve) => {
+            finishOld = resolve
+          })
+        : Promise.resolve({ total: { requests: 1, totalTokens: 50, failed: 0 } }),
+  })
+  const { data, dispose } = createRoot((cleanup) => ({
+    data: useCpaData(loader, { includeUsage: true, preferences: () => ({ range, refreshIntervalSeconds: 0 }) }),
+    dispose: cleanup,
+  }))
+  try {
+    const old = data.reload()
+    range = "today"
+    await data.reload()
+    expect(data.total()?.requests).toBe(1)
+    finishOld({ total: { requests: 7, totalTokens: 350, failed: 0 } })
+    expect(await old).toBe(false)
+    expect(data.total()?.requests).toBe(1)
+    expect(data.reloading()).toBe(false)
+  } finally {
+    dispose()
+  }
 })

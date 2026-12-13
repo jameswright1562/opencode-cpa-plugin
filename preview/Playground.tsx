@@ -2,15 +2,27 @@ import { createSignal, For, Show } from "solid-js"
 import { Dashboard } from "../src/gui/Dashboard"
 import { Settings } from "../src/gui/Settings"
 import { createMockLoader, scenarios, type Scenario } from "./mockCpaData"
+import { createPreviewPreferencesSource } from "./previewPreferences"
+import { usePreferences } from "../src/usePreferences"
+import { TuiPreview } from "./TuiPreview"
 import "./playground.css"
 
 export function Playground() {
+  const preferences = usePreferences(createPreviewPreferencesSource())
+  const requestedComponent = new URLSearchParams(location.search).get("component")
   const initialComponent =
-    new URLSearchParams(location.search).get("component") === "settings" ? "settings" : "dashboard"
+    requestedComponent === "settings" || requestedComponent === "tui" ? requestedComponent : "dashboard"
   const [component, setComponent] = createSignal(initialComponent)
   const [scenario, setScenario] = createSignal<Scenario>("healthy")
   const [dark, setDark] = createSignal(false)
   const [width, setWidth] = createSignal(initialComponent === "settings" ? 820 : 420)
+  const changeComponent = (selected: string) => {
+    setComponent(selected)
+    setWidth(selected === "settings" ? 820 : 420)
+    const url = new URL(location.href)
+    url.searchParams.set("component", selected)
+    history.replaceState(null, "", url)
+  }
 
   return (
     <main class="playground">
@@ -22,19 +34,10 @@ export function Playground() {
       <section class="controls" aria-label="Preview controls">
         <label>
           Component
-          <select
-            value={component()}
-            onChange={(event) => {
-              const selected = event.currentTarget.value
-              setComponent(selected)
-              setWidth(selected === "settings" ? 820 : 420)
-              const url = new URL(location.href)
-              url.searchParams.set("component", selected)
-              history.replaceState(null, "", url)
-            }}
-          >
+          <select value={component()} onChange={(event) => changeComponent(event.currentTarget.value)}>
             <option value="dashboard">CPA dashboard</option>
             <option value="settings">CPA Settings</option>
+            <option value="tui">TUI summary</option>
           </select>
         </label>
         <label>
@@ -60,14 +63,43 @@ export function Playground() {
         </label>
       </section>
 
-      <section class="stage" aria-label={component() === "settings" ? "CPA Settings preview" : "Dashboard preview"}>
-        <div class="component-frame" classList={{ dark: dark() }} style={{ width: `${width()}px` }}>
+      <section
+        class="stage"
+        aria-label={
+          component() === "settings"
+            ? "CPA Settings preview"
+            : component() === "tui"
+              ? "TUI summary preview"
+              : "Dashboard preview"
+        }
+      >
+        <div
+          class="component-frame"
+          classList={{ dark: dark(), "is-dashboard": component() === "dashboard" }}
+          style={{ width: `${width()}px` }}
+        >
           <Show when={scenario()} keyed>
             {(selected) => {
               const loader = createMockLoader(selected)
               return (
-                <Show when={component() === "settings"} fallback={<Dashboard loader={loader} />}>
-                  <Settings loader={loader} />
+                <Show
+                  when={component() === "tui"}
+                  fallback={
+                    <Show
+                      when={component() === "settings"}
+                      fallback={
+                        <Dashboard
+                          loader={loader}
+                          preferences={preferences}
+                          onOpenSettings={() => changeComponent("settings")}
+                        />
+                      }
+                    >
+                      <Settings loader={loader} preferences={preferences} />
+                    </Show>
+                  }
+                >
+                  <TuiPreview loader={loader} preferences={preferences} />
                 </Show>
               )
             }}
@@ -76,6 +108,7 @@ export function Playground() {
       </section>
 
       <footer>
+        <p>Change preferences in CPA Settings. They apply to all preview views and persist across reloads and tabs.</p>
         <p>Edit the component source to see live updates. Dashboard starts at 420 px; Settings starts at 820 px.</p>
         <p>
           Both views use the same real account components and styles. All accounts and refresh actions here are

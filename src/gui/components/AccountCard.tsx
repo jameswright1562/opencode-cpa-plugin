@@ -1,8 +1,10 @@
-import { For, Show } from "solid-js"
-import { quotaLabel, quotaPercent } from "../quota"
-import type { CpaAccount, QuotaSnapshot } from "../types"
+import { For, Show, type JSX } from "solid-js"
+import { quotaLabel, quotaPercent } from "../../quota"
+import type { CpaAccount, QuotaSnapshot } from "../../cpaData"
 import { QuotaBar } from "./QuotaBar"
-
+import type { CpaPreferences } from "../../preferences"
+import { accountDisplayName } from "../../accountPreferences"
+import { ModelList } from "./ModelList"
 export function AccountCard(props: {
   account: CpaAccount
   quota?: QuotaSnapshot
@@ -11,21 +13,24 @@ export function AccountCard(props: {
   error?: string
   status?: string
   onRefresh: () => void
+  preferences: CpaPreferences
+  controls?: JSX.Element
 }) {
   const exhausted = () => props.quota?.windows.some((window) => quotaPercent(window.usedPercent) === 100)
+  const name = () => accountDisplayName(props.account, props.preferences)
   const state = () => (props.account.disabled ? "Disabled" : exhausted() ? "Limit reached" : "Active")
   return (
     <article class="cpa-account" aria-label={`${props.account.slug} account`}>
       <header class="cpa-account-header">
         <span class="cpa-avatar" aria-hidden="true">
-          {props.account.slug.slice(0, 2).toUpperCase()}
+          {name().slice(0, 2).toUpperCase()}
         </span>
         <div class="cpa-account-identity">
           <div class="cpa-account-title">
-            <h4>{props.account.slug}</h4>
+            <h4>{name()}</h4>
             <span class="cpa-plan">{props.account.planType || "Plan unknown"}</span>
           </div>
-          <p class="cpa-muted">{props.account.email}</p>
+          <p class="cpa-muted">{props.preferences.hideEmails ? "Email hidden" : props.account.email}</p>
         </div>
         <span
           class="cpa-badge"
@@ -55,23 +60,16 @@ export function AccountCard(props: {
                 label={quotaLabel(window.name)}
                 accountName={props.account.slug}
                 now={props.now}
+                quotaDisplay={props.preferences.quotaDisplay}
+                warningPercent={props.preferences.warningPercent}
+                criticalPercent={props.preferences.criticalPercent}
               />
             )}
           </For>
         </Show>
       </div>
 
-      <div class="cpa-models">
-        <span class="cpa-muted">Available models</span>
-        <Show
-          when={props.account.models.length}
-          fallback={<p class="cpa-muted">No models discovered. Try refreshing this account.</p>}
-        >
-          <ul aria-label={`${props.account.slug} models`}>
-            <For each={props.account.models}>{(model) => <li>{model}</li>}</For>
-          </ul>
-        </Show>
-      </div>
+      <ModelList models={props.account.models} accountName={props.account.slug} mode={props.preferences.modelList} />
 
       <footer class="cpa-account-footer">
         <span class="cpa-muted">
@@ -90,6 +88,7 @@ export function AccountCard(props: {
           <span aria-hidden="true">↻</span> {props.refreshing ? "Refreshing…" : "Refresh account"}
         </button>
       </footer>
+      {props.controls}
       <Show when={props.error}>
         <p class="cpa-feedback is-error" role="alert">
           {props.error}

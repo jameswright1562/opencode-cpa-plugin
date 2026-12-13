@@ -1,4 +1,4 @@
-import type { QuotaSnapshot } from "./types"
+import type { QuotaSnapshot } from "./cpaData"
 
 export function quotaPercent(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined

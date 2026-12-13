@@ -1,8 +1,15 @@
-import { batch, createSignal, onCleanup, onMount } from "solid-js"
+import { batch, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { quotasByAccount } from "./quota"
-import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./types"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./cpaData"
+import type { CpaPreferences } from "./preferences"
 
-export function useCpaData(source: CpaDataSource, options: { includeUsage?: boolean } = {}) {
+export function useCpaData(
+  source: CpaDataSource,
+  options: {
+    includeUsage?: boolean
+    preferences?: () => Pick<CpaPreferences, "range" | "refreshIntervalSeconds">
+  } = {},
+) {
   const [accounts, setAccounts] = createSignal<CpaAccount[]>([])
   const [quotas, setQuotas] = createSignal<Record<string, QuotaSnapshot>>({})
   const [total, setTotal] = createSignal<UsageTotals>()
@@ -16,17 +23,20 @@ export function useCpaData(source: CpaDataSource, options: { includeUsage?: bool
   const [accountErrors, setAccountErrors] = createSignal<Record<string, string>>({})
   const [accountStatus, setAccountStatus] = createSignal<Record<string, string>>({})
   let disposed = false
-  let pending: Promise<boolean> | undefined
+  let pending: { range: CpaPreferences["range"]; promise: Promise<boolean> } | undefined
+  let latestRequest = 0
+  let lastRange: CpaPreferences["range"] | undefined
+  const period = () => options.preferences?.().range ?? "7d"
 
-  async function load(): Promise<boolean> {
+  async function load(range: CpaPreferences["range"], request: number): Promise<boolean> {
     setReloading(true)
     try {
       const [accountResult, quotaResult, usageResult] = await Promise.allSettled([
         source.accounts(),
         source.quota(),
-        options.includeUsage ? source.overview() : Promise.resolve(undefined),
+        options.includeUsage ? source.overview(range) : Promise.resolve(undefined),
       ])
-      if (disposed) return false
+      if (disposed || request !== latestRequest || range !== period()) return false
       const problems: string[] = []
       batch(() => {
         setAccountLoadFailed(accountResult.status === "rejected")
@@ -42,7 +52,7 @@ export function useCpaData(source: CpaDataSource, options: { includeUsage?: bool
       })
       return problems.length === 0
     } finally {
-      if (!disposed) {
+      if (!disposed && request === latestRequest) {
         setLoading(false)
         setReloading(false)
       }
@@ -51,11 +61,15 @@ export function useCpaData(source: CpaDataSource, options: { includeUsage?: bool
 
   function reload(): Promise<boolean> {
     if (disposed) return Promise.resolve(false)
-    if (!pending)
-      pending = load().finally(() => {
-        pending = undefined
-      })
-    return pending
+    const range = period()
+    if (pending?.range === range) return pending.promise
+    if (lastRange !== range) setTotal(undefined)
+    lastRange = range
+    const promise = load(range, ++latestRequest).finally(() => {
+      if (pending?.promise === promise) pending = undefined
+    })
+    pending = { range, promise }
+    return promise
   }
 
   async function refreshAccount(account: CpaAccount): Promise<void> {
@@ -66,7 +80,7 @@ export function useCpaData(source: CpaDataSource, options: { includeUsage?: bool
     try {
       await source.refreshAccount(account.id)
       // A poll started before the refresh may still hold old data. Wait for it, then fetch again.
-      await pending
+      await pending?.promise
       if (disposed) return
       const loaded = await reload()
       if (disposed) return
@@ -91,8 +105,20 @@ export function useCpaData(source: CpaDataSource, options: { includeUsage?: bool
     disposed = true
   })
   onMount(() => {
-    void reload()
-    const timer = setInterval(() => void reload(), 30_000)
+    let timer: ReturnType<typeof setInterval> | undefined
+    let previousRange: string | undefined
+    let previousInterval: number | undefined
+    createEffect(() => {
+      const range = period()
+      const seconds = options.preferences?.().refreshIntervalSeconds ?? 30
+      if (range === previousRange && seconds === previousInterval) return
+      clearInterval(timer)
+      const changedRange = range !== previousRange
+      previousRange = range
+      previousInterval = seconds
+      if (changedRange) void reload()
+      if (seconds > 0) timer = setInterval(() => void reload(), seconds * 1000)
+    })
     const unsubscribe = source.subscribe?.(() => void reload())
     onCleanup(() => {
       clearInterval(timer)

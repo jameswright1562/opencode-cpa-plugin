@@ -32,8 +32,12 @@
   },
   "files": [
     "src",
-    "dist"
+    "dist/gui-experimental.cjs"
   ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
     "typecheck": "tsgo -p tsconfig.json && tsgo -p tsconfig.gui.json",
     "lint": "oxlint",
@@ -45,6 +49,8 @@
     "build:preview": "vite build --config vite.preview.config.ts",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run build:gui",
     "test": "bun test",
+    "prepack": "bun run build:gui",
+    "package:check": "npm pack --ignore-scripts --dry-run --json | bun run scripts/check-package.ts",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build"
   },

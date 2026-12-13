@@ -227,6 +227,18 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
 
   async function overview(from: number, to: number) {
     const rows = await aggRows(dayKey(from), dayKey(to))
+    return summarizeUsage(rows)
+  }
+
+  /** Calendar-day periods in the configured reporting time zone, inclusive of today. */
+  async function overviewForDays(days: number) {
+    const today = dayKey(Date.now())
+    const start = new Date(`${today}T00:00:00Z`)
+    start.setUTCDate(start.getUTCDate() - (days - 1))
+    return summarizeUsage(await aggRows(start.toISOString().slice(0, 10), today))
+  }
+
+  function summarizeUsage(rows: Awaited<ReturnType<typeof aggRows>>) {
     const byModel = new Map<string, Rollup[]>()
     for (const row of rows) byModel.set(row.model, [...(byModel.get(row.model) ?? []), row])
     return {
@@ -339,6 +351,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     saveQuota,
     latestQuota,
     overview,
+    overviewForDays,
     byAccount,
     latestEvents,
     quotaHistory,

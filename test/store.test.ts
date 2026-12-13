@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, spyOn } from "bun:test"
 import { createStore, type StorageLike } from "../src/store"
 
 function fakeStorage(): StorageLike {
@@ -14,7 +14,7 @@ function fakeStorage(): StorageLike {
       map.delete(key)
     },
     async scan({ prefix, after, limit = 1000 }) {
-      const keys = [...map.keys()].filter((k) => k.startsWith(prefix) && (!after || k > after)).sort()
+      const keys = [...map.keys()].filter((k) => k.startsWith(prefix) && (!after || k > after)).toSorted()
       const capped = Math.min(Math.max(Math.floor(limit), 1), 1000)
       const page = keys.slice(0, capped)
       return {
@@ -42,5 +42,44 @@ test("insertEvent prices once and rolls up", async () => {
   expect(event.costAvailable).toBe(true)
 
   const [row] = await store.scanAll("agg/2026-01-01/acct-1/gpt-test")
-  expect((row?.value as { requests: number }).requests).toBe(1)
+  expect(row?.value).toMatchObject({ requests: 1 })
+})
+
+test("reporting periods include exactly 1, 7 and 30 calendar days in the configured timezone", async () => {
+  // London has crossed DST here: local Apr 1 begins at 23:00 UTC on Mar 31.
+  const clock = spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-31T23:30:00Z"))
+  try {
+    const store = createStore(fakeStorage(), { timeZone: "Europe/London" })
+    await Promise.all(
+      [
+        "2026-03-02T12:00:00Z",
+        "2026-03-03T12:00:00Z",
+        "2026-03-25T12:00:00Z",
+        "2026-03-26T12:00:00Z",
+        "2026-03-31T22:59:00Z",
+        "2026-03-31T23:01:00Z",
+        "2026-04-01T23:01:00Z",
+      ].map((ts) =>
+        store.insertEvent({
+          ts: Date.parse(ts),
+          accountID: "one",
+          model: "test",
+          inputTokens: 1,
+          outputTokens: 1,
+          failed: false,
+          stream: false,
+        }),
+      ),
+    )
+    expect((await store.overviewForDays(1)).total.requests).toBe(1)
+    expect((await store.overviewForDays(7)).total.requests).toBe(3)
+    expect((await store.overviewForDays(30)).total.requests).toBe(5)
+    expect((await store.overviewForDays(7)).byDay.map((row) => row.day)).toEqual([
+      "2026-03-26",
+      "2026-03-31",
+      "2026-04-01",
+    ])
+  } finally {
+    clock.mockRestore()
+  }
 })

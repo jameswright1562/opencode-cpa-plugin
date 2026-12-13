@@ -17,6 +17,7 @@
     "src/usage.ts",
     "src/rpc.ts",
     "src/tui.tsx",
-    "test"
+    "test",
+    "scripts"
   ]
 }

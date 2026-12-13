@@ -16,7 +16,7 @@ export type UsageTotals = { requests?: number; totalTokens?: number; failed?: nu
 /** Shared by the desktop views and the isolated preview's mock data source. */
 export type CpaDataSource = {
   accounts(): Promise<CpaAccount[]>
-  overview(): Promise<{ total?: UsageTotals }>
+  overview(range?: "today" | "7d" | "30d"): Promise<{ total?: UsageTotals }>
   quota(): Promise<QuotaSnapshot[]>
   refreshAccount(accountID: string): Promise<unknown>
   subscribe?(onChange: () => void): () => void

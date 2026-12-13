@@ -1,52 +1,81 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createSignal, onMount } from "solid-js"
+import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Cpa } from "./rpc"
-
-type AccountRow = { slug: string; email: string; planType: string; disabled?: string; models: string[] }
-type Overview = { total?: { requests?: number; totalTokens?: number; failed?: number; costUsd?: number } }
+import { type PreferencesSource, type PreferencesController } from "./preferences"
+import { usePreferences } from "./usePreferences"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./cpaData"
+import { useCpaData } from "./useCpaData"
+import { formatTuiSummary } from "./tuiSummary"
+import { openTuiSettings } from "./tuiSettings"
 
 export default Plugin.define({
   id: "cpa.tui",
   setup(context) {
     const rpc = () => context.client.rpc(Cpa)
-
-    function useSummary() {
-      const [text, setText] = createSignal("CPA: loading…")
-      onMount(async () => {
-        try {
-          const accounts = ((await rpc().accounts({})) as unknown as { accounts: AccountRow[] }).accounts
-          const overview = (await rpc().overview({})) as unknown as Overview
-          const total = overview.total
-          setText(
-            [
-              `CPA accounts: ${accounts.length}`,
-              ...accounts.map(
-                (a) =>
-                  `  ${a.slug} <${a.email}> (${a.planType})${a.disabled ? " DISABLED" : ""} — ${a.models.length} models`,
-              ),
-              `7d requests: ${total?.requests ?? 0} · tokens: ${total?.totalTokens ?? 0} · failed: ${total?.failed ?? 0}`,
-            ].join("\n"),
-          )
-        } catch {
-          setText("CPA: server unreachable")
+    const loader: CpaDataSource = {
+      accounts: async () => ((await rpc().accounts({})) as unknown as { accounts: CpaAccount[] }).accounts,
+      overview: async (range = "7d") => (await rpc().overview({ range })) as unknown as { total?: UsageTotals },
+      quota: async () => ((await rpc().quota({})) as unknown as { snapshots: QuotaSnapshot[] }).snapshots,
+      refreshAccount: (accountID) => rpc().refreshAccount({ accountID }),
+      subscribe: (onChange) => {
+        const stopUsage = rpc().events.on("usage.updated", onChange)
+        const stopAccount = rpc().events.on("account.updated", onChange)
+        return () => {
+          stopUsage()
+          stopAccount()
         }
+      },
+    }
+    const preferenceSource: PreferencesSource = {
+      get: () => rpc().getPreferences({}),
+      setQuotaDisplay: (quotaDisplay) => rpc().setQuotaDisplay({ quotaDisplay }),
+      update: (patch) => rpc().updatePreferences(patch),
+      subscribe: (onChange) => rpc().events.on("preferences.updated", onChange),
+    }
+
+    function useSummary(preferences: PreferencesController) {
+      const data = useCpaData(loader, { includeUsage: true, preferences: preferences.value })
+      const [now, setNow] = createSignal(Date.now())
+      onMount(() => {
+        const timer = setInterval(() => setNow(Date.now()), 30_000)
+        onCleanup(() => clearInterval(timer))
       })
-      return text
+      return () =>
+        formatTuiSummary({
+          accounts: data.accounts(),
+          quotas: data.quotas(),
+          total: data.total(),
+          loading: data.loading(),
+          errors: data.errors(),
+          preferences: preferences.value(),
+          now: now(),
+        })
     }
 
     function Dashboard() {
-      const text = useSummary()
+      const preferences = usePreferences(preferenceSource)
+      const text = useSummary(preferences)
       return (
-        <box flexDirection="column" padding={1}>
+        <scrollbox flexGrow={1} padding={1}>
           <text fg={context.theme.text.base}>CPA Usage</text>
+          <text fg={context.theme.text.muted}>Configure display with /cpa-settings</text>
           <text fg={context.theme.text.muted}>{text()}</text>
-        </box>
+          <Show when={preferences.error()}>
+            <text fg={context.theme.text.base}>{preferences.error()}</text>
+          </Show>
+        </scrollbox>
       )
     }
 
     function SidebarSummary() {
-      const text = useSummary()
-      return <text fg={context.theme.text.muted}>{text()}</text>
+      const preferences = usePreferences(preferenceSource)
+      const text = useSummary(preferences)
+      return (
+        <text fg={context.theme.text.muted}>
+          {text()}
+          {preferences.error() ? `\n${preferences.error()}` : ""}
+        </text>
+      )
     }
 
     const unregisterRoute = context.ui.router.register({ name: "cpa", render: () => <Dashboard /> })
@@ -62,9 +91,16 @@ export default Plugin.define({
           slash: { name: "cpa" },
           run: () => context.ui.router.navigate({ type: "plugin", name: "cpa" }),
         },
+        {
+          id: "cpa.settings",
+          title: "CPA settings",
+          group: "CPA",
+          palette: true,
+          slash: { name: "cpa-settings" },
+          run: () => void openTuiSettings(context, preferenceSource, loader.accounts),
+        },
       ],
     }))
-
     return () => {
       unregisterRoute()
       unregisterSlot()

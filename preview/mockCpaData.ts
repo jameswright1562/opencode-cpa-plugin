@@ -1,7 +1,8 @@
-import type { CpaAccount, CpaDataSource, QuotaSnapshot } from "../src/gui/types"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot } from "../src/cpaData"
 
 export const scenarios = {
   healthy: "Healthy accounts",
+  dense: "Many models / large totals",
   empty: "No accounts",
   exhausted: "Quota exhausted",
   offline: "Server unreachable",
@@ -32,6 +33,27 @@ export function createMockLoader(scenario: Scenario): CpaDataSource {
       ...(scenario === "exhausted" ? { disabled: "Quota exhausted" } : {}),
     },
   ]
+  if (scenario === "dense") {
+    for (const account of accounts) {
+      account.models = [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+      ]
+    }
+    accounts.push({
+      ...accounts[0],
+      id: "demo-team",
+      slug: "team-development-account",
+      email: "team-development-account@example.com",
+    })
+  }
   const quota: QuotaSnapshot[] = accounts.map((account, index) => ({
     key: `quota/latest/${account.id}/`,
     ts: now,
@@ -39,12 +61,12 @@ export function createMockLoader(scenario: Scenario): CpaDataSource {
     windows: [
       {
         name: "primary",
-        usedPercent: scenario === "unknownQuota" ? undefined : scenario === "exhausted" ? 100 : [24, 67][index],
+        usedPercent: scenario === "unknownQuota" ? undefined : scenario === "exhausted" ? 100 : [24, 67, 85][index],
         resetsAt: now + (index + 1) * 3_600_000,
       },
       {
         name: "secondary",
-        usedPercent: scenario === "unknownQuota" ? undefined : scenario === "exhausted" ? 100 : [42, 18][index],
+        usedPercent: scenario === "unknownQuota" ? undefined : scenario === "exhausted" ? 100 : [42, 18, 24][index],
         resetsAt: now + (index + 2) * 86_400_000,
       },
     ],
@@ -58,15 +80,22 @@ export function createMockLoader(scenario: Scenario): CpaDataSource {
 
   return {
     accounts: () => respond(scenario === "empty" ? [] : accounts),
-    overview: () =>
+    overview: (range = "7d") =>
       respond({
         total:
           scenario === "empty"
             ? { requests: 0, totalTokens: 0, failed: 0 }
             : {
-                requests: 128,
-                totalTokens: 482_600,
-                failed: scenario === "exhausted" ? 12 : 2,
+                requests: scenario === "dense" ? 30 : range === "today" ? 30 : range === "30d" ? 548 : 128,
+                totalTokens:
+                  scenario === "dense"
+                    ? 4_552_871
+                    : range === "today"
+                      ? 125_000
+                      : range === "30d"
+                        ? 4_552_871
+                        : 482_600,
+                failed: scenario === "exhausted" ? 12 : range === "today" ? 1 : 2,
               },
       }),
     quota: () =>

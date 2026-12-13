@@ -1,0 +1,80 @@
+name: Release to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release (for example v0.1.0)
+        required: true
+        type: string
+      dry_run:
+        description: Validate and package without publishing to npm
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          check-latest: true
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Validate version tag and release channel
+        id: metadata
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_PRERELEASE: ${{ github.event_name == 'release' && format('{0}', github.event.release.prerelease) || '' }}
+        run: bun run scripts/release-metadata.ts
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Format, lint, typecheck and build plugin
+        run: bun run check
+      - name: Run tests
+        run: bun test
+      - name: Pack and verify the exact npm archive
+        id: pack
+        run: |
+          npm pack --ignore-scripts --json > npm-pack.json
+          bun run scripts/check-package.ts npm-pack.json
+      - name: Publish verified archive
+        if: github.event_name == 'release' || !inputs.dry_run
+        env:
+          PACKAGE_FILE: ${{ steps.pack.outputs.filename }}
+          DIST_TAG: ${{ steps.metadata.outputs.dist_tag }}
+          # Optional bootstrap token. npm prefers configured OIDC trusted publishing.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish "$PACKAGE_FILE" --access public --provenance --tag "$DIST_TAG"
+      - name: Release summary
+        env:
+          PACKAGE_FILE: ${{ steps.pack.outputs.filename }}
+          DIST_TAG: ${{ steps.metadata.outputs.dist_tag }}
+          VERSION: ${{ steps.metadata.outputs.version }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Validated $PACKAGE_FILE for npm channel $DIST_TAG. Nothing was published." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Published opencode-cpa-plugin@$VERSION to npm channel $DIST_TAG." >> "$GITHUB_STEP_SUMMARY"
+          fi

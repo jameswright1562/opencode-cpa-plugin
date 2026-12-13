@@ -8,6 +8,8 @@ import { discoverModels, fetchWhamUsage, type DiscoveredModel } from "./codex"
 import { createProxyHandler } from "./proxy"
 import { Cpa } from "./rpc"
 import { createStore, type Store } from "./store"
+import { createPreferenceStore } from "./preferenceStore"
+import type { CpaPreferences } from "./preferences"
 
 const FALLBACK_MODELS: DiscoveredModel[] = [
   { id: "gpt-6.1-sol", contextWindow: 500_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
@@ -58,6 +60,8 @@ export default Plugin.define({
       timeZone: typeof ctx.options.timeZone === "string" ? ctx.options.timeZone : undefined,
     })
 
+    const preferences = createPreferenceStore(ctx.storage)
+
     const copyDir =
       typeof ctx.options.dataDir === "string"
         ? join(ctx.options.dataDir, "accounts")
@@ -73,7 +77,7 @@ export default Plugin.define({
     }
 
     let emitEvent: (
-      name: "usage.updated" | "account.updated",
+      name: "usage.updated" | "account.updated" | "preferences.updated",
       data: Record<string, string>,
     ) => Promise<void> = async () => undefined
     const emitUsage = (accountID: string, model: string) => emitEvent("usage.updated", { accountID, model })
@@ -309,7 +313,9 @@ export default Plugin.define({
 
     const registration = await ctx.rpc.register(Cpa, {
       overview: async (raw: unknown) => {
-        const input = (raw ?? {}) as { from?: string; to?: string }
+        const input = (raw ?? {}) as { from?: string; to?: string; range?: CpaPreferences["range"] }
+        if (input.range)
+          return json(await store.overviewForDays(input.range === "today" ? 1 : input.range === "7d" ? 7 : 30)) as never
         return json(
           await store.overview(
             input.from ? Date.parse(input.from) : daysAgo(7),
@@ -371,6 +377,24 @@ export default Plugin.define({
         }
         await store.setPrice(input.model, next)
         return { model: input.model, ...next } as never
+      },
+      getPreferences: async () => json(await preferences.get()) as never,
+      updatePreferences: async (raw: unknown) => {
+        const next = await preferences.update(raw as Partial<CpaPreferences>)
+        await emitEvent("preferences.updated", {})
+        return json(next) as never
+      },
+
+      setQuotaDisplay: async (raw: unknown) => {
+        const input = raw as {
+          quotaDisplay: CpaPreferences["quotaDisplay"]
+        }
+
+        const next = await preferences.setQuotaDisplay(input.quotaDisplay)
+
+        await emitEvent("preferences.updated", {})
+
+        return json(next) as never
       },
     })
     emitEvent = (name, data) => registration.events.emit(name, data as never)

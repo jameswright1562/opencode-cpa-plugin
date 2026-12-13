@@ -3,7 +3,11 @@ import { Rpc } from "@opencode/plugin/rpc"
 const Range = {
   type: "object",
   additionalProperties: false,
-  properties: { from: { type: "string" }, to: { type: "string" } },
+  properties: {
+    from: { type: "string" },
+    to: { type: "string" },
+    range: { type: "string", enum: ["today", "7d", "30d"] },
+  },
 } as const
 
 const Empty = { type: "object", additionalProperties: false } as const
@@ -86,6 +90,55 @@ export const Cpa = Rpc.define({
       },
       output: Out,
     },
+    getPreferences: {
+      input: Empty,
+      output: Out,
+    },
+    updatePreferences: {
+      input: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          range: { type: "string", enum: ["today", "7d", "30d"] },
+          quotaDisplay: { type: "string", enum: ["used", "remaining"] },
+          compact: { type: "boolean" },
+          hideEmails: { type: "boolean" },
+          showDisabledAccounts: { type: "boolean" },
+          accountSort: { type: "string", enum: ["original", "name", "quota"] },
+          modelList: { type: "string", enum: ["expanded", "collapsed", "hidden"] },
+          refreshIntervalSeconds: { type: "number", enum: [0, 30, 60, 300] },
+          warningPercent: { type: "number" },
+          criticalPercent: { type: "number" },
+          accounts: {
+            type: "object",
+            additionalProperties: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                displayName: { type: "string", maxLength: 80 },
+                hiddenFromDashboard: { type: "boolean" },
+              },
+            },
+          },
+        },
+      },
+      output: Out,
+    },
+
+    setQuotaDisplay: {
+      input: {
+        type: "object",
+        additionalProperties: false,
+        required: ["quotaDisplay"],
+        properties: {
+          quotaDisplay: {
+            type: "string",
+            enum: ["used", "remaining"],
+          },
+        },
+      },
+      output: Out,
+    },
   },
   events: {
     "usage.updated": {
@@ -101,6 +154,9 @@ export const Cpa = Rpc.define({
         additionalProperties: false,
         properties: { accountID: { type: "string" }, state: { type: "string" } },
       },
+    },
+    "preferences.updated": {
+      schema: Empty,
     },
   },
 })

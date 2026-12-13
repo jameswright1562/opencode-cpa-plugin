@@ -4,12 +4,15 @@ import { Cpa } from "../rpc"
 import type { definition } from "./pluginDefinition"
 import { Dashboard } from "./Dashboard"
 import { Settings } from "./Settings"
-import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./types"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "../cpaData"
+import type { PreferencesSource } from "../preferences"
+import { usePreferences } from "../usePreferences"
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const loader: CpaDataSource = {
     accounts: async () => ((await ctx.client.rpc(Cpa).accounts({})) as unknown as { accounts: CpaAccount[] }).accounts,
-    overview: async () => (await ctx.client.rpc(Cpa).overview({})) as unknown as { total?: UsageTotals },
+    overview: async (range = "7d") =>
+      (await ctx.client.rpc(Cpa).overview({ range })) as unknown as { total?: UsageTotals },
     quota: async () => ((await ctx.client.rpc(Cpa).quota({})) as unknown as { snapshots: QuotaSnapshot[] }).snapshots,
     refreshAccount: async (accountID: string) => ctx.client.rpc(Cpa).refreshAccount({ accountID }),
     subscribe: (onChange) => {
@@ -20,6 +23,27 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
         stopAccount()
       }
     },
+  }
+
+  const preferenceSource: PreferencesSource = {
+    get: () => ctx.client.rpc(Cpa).getPreferences({}),
+
+    setQuotaDisplay: (quotaDisplay) => ctx.client.rpc(Cpa).setQuotaDisplay({ quotaDisplay }),
+    update: (patch) => ctx.client.rpc(Cpa).updatePreferences(patch),
+
+    subscribe: (onChange) => ctx.client.rpc(Cpa).events.on("preferences.updated", onChange),
+  }
+
+  function DashboardView() {
+    const preferences = usePreferences(preferenceSource)
+
+    return <Dashboard loader={loader} preferences={preferences} onOpenSettings={() => ctx.layout.settings("cpa")} />
+  }
+
+  function SettingsView() {
+    const preferences = usePreferences(preferenceSource)
+
+    return <Settings loader={loader} preferences={preferences} />
   }
 
   const [healthy, setHealthy] = createSignal<number | undefined>(undefined)
@@ -91,7 +115,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
             },
           ]
         : [],
-    render: () => <Dashboard loader={loader} />,
+    render: () => <DashboardView />,
   })
 
   ctx.add(SettingsPage, {
@@ -100,7 +124,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("settings.title")
     },
-    render: () => <Settings loader={loader} />,
+    render: () => <SettingsView />,
   })
 
   ctx.add(
