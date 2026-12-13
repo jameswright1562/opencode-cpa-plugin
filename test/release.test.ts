@@ -10,6 +10,7 @@ import {
   publicationState,
   prepareAutomaticRelease,
   reusableReleaseTag,
+  verifyPublishedVersion,
 } from "../scripts/release-automation"
 
 test("automatic tags preserve main, retries resume, and delayed old pushes cannot roll back code", async () => {
@@ -80,6 +81,34 @@ test("a rerun reuses only the automatic tag associated with its exact source SHA
   expect(reusableReleaseTag("c".repeat(40), tags)).toBeUndefined()
   expect(() => reusableReleaseTag("not-a-sha", tags)).toThrow()
   expect(() => reusableReleaseTag(sourceCommit, [...tags, { tag: "v0.2.0", sourceCommit }])).toThrow("More than one")
+})
+
+test("npm verification polls until the version and distribution tag both propagate", async () => {
+  let poll = 0
+  await verifyPublishedVersion(
+    "release-test",
+    "0.1.1",
+    "latest",
+    async () => {
+      poll++
+      return poll < 3
+        ? { versions: { "0.1.1": {} }, "dist-tags": { latest: "0.1.0" } }
+        : { versions: { "0.1.1": {} }, "dist-tags": { latest: "0.1.1" } }
+    },
+    async () => {},
+  )
+  expect(poll).toBe(3)
+
+  await expect(
+    verifyPublishedVersion(
+      "release-test",
+      "0.1.1",
+      "latest",
+      async () => ({ versions: { "0.1.1": {} }, "dist-tags": { latest: "0.1.0" } }),
+      async () => {},
+      2,
+    ),
+  ).rejects.toThrow("npm latest is 0.1.0; expected 0.1.1")
 })
 
 test("retries skip immutable npm versions, repair missing latest and never downgrade it", () => {
