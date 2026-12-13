@@ -51,13 +51,38 @@ export function publicationState(version: string, publishedVersions: string[], d
 type RegistryPackage = { versions?: Record<string, unknown>; "dist-tags"?: Record<string, string> }
 
 async function registryPackage(name: string): Promise<RegistryPackage> {
-  const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+  const packageUrl = `https://registry.npmjs.org/${encodeURIComponent(name)}?cacheBust=${Date.now()}`
+  const response = await fetch(packageUrl, {
     headers: { "Cache-Control": "no-cache", Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   })
   if (response.status === 404) return {}
   if (!response.ok) throw new Error(`npm registry returned ${response.status}; no version will be guessed`)
   return response.json() as Promise<RegistryPackage>
+}
+
+export async function verifyPublishedVersion(
+  name: string,
+  version: string,
+  distTag: string,
+  loadRegistry: (name: string) => Promise<RegistryPackage> = registryPackage,
+  sleep: (milliseconds: number) => Promise<void> = (milliseconds) => Bun.sleep(milliseconds),
+  attempts = 60,
+) {
+  let actual: string | undefined
+  // Poll sequentially because later registry responses depend on prior propagation attempts.
+  /* oxlint-disable no-await-in-loop */
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const registry = await loadRegistry(name)
+    actual = registry["dist-tags"]?.[distTag]
+    if (registry.versions?.[version] && actual === version) {
+      console.log(`Verified ${name}@${version} is npm ${distTag}`)
+      return
+    }
+    if (attempt + 1 < attempts) await sleep(5_000)
+  }
+  /* oxlint-enable no-await-in-loop */
+  throw new Error(`npm ${distTag} is ${actual ?? "missing"}; expected ${version}`)
 }
 
 function git(directory: string, ...args: string[]) {
@@ -142,19 +167,6 @@ if (import.meta.main) {
     output(publicationState(manifest.version, Object.keys(registry.versions ?? {}), registry["dist-tags"]))
   } else if (command === "verify") {
     const { dist_tag } = releaseMetadata(manifest.version, `v${manifest.version}`)
-    let actual: string | undefined
-    // Registry propagation is polled sequentially; parallel requests cannot observe a later state.
-    /* oxlint-disable no-await-in-loop */
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const registry = await registryPackage(manifest.name)
-      actual = registry["dist-tags"]?.[dist_tag]
-      if (registry.versions?.[manifest.version] && actual === manifest.version) {
-        console.log(`Verified ${manifest.name}@${manifest.version} is npm ${dist_tag}`)
-        process.exit(0)
-      }
-      if (attempt < 11) await Bun.sleep(5_000)
-    }
-    /* oxlint-enable no-await-in-loop */
-    throw new Error(`npm ${dist_tag} is ${actual ?? "missing"}; expected ${manifest.version}`)
+    await verifyPublishedVersion(manifest.name, manifest.version, dist_tag)
   } else throw new Error("Expected prepare, state, or verify")
 }
