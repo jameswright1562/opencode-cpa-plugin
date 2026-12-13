@@ -1,0 +1,116 @@
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #243247;
+  background: #f3f5f8;
+  font-synthesis: none;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+.playground {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+
+.intro h1 {
+  margin: 0;
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.intro p,
+.playground > footer {
+  max-width: 76ch;
+  color: #53647a;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px 32px;
+  margin: 28px 0 20px;
+}
+
+.controls label {
+  display: grid;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.controls select {
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #8997aa;
+  border-radius: 4px;
+  padding: 8px 32px 8px 12px;
+}
+
+.width-control {
+  min-width: 200px;
+}
+
+.controls .theme-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.controls input {
+  accent-color: #315b9c;
+}
+
+.controls :focus-visible {
+  outline: 2px solid #315b9c;
+  outline-offset: 4px;
+}
+
+.stage {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid #c8d0dc;
+  border-radius: 8px;
+  background: #e5eaf1;
+}
+
+.component-frame {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 320px;
+  overflow-wrap: anywhere;
+  padding: 20px;
+  color: #243247;
+  background: #fff;
+  border: 1px solid #c8d0dc;
+  border-radius: 4px;
+  color-scheme: light;
+}
+
+.component-frame.dark {
+  color: #e7edf5;
+  background: #202936;
+  border-color: #53647a;
+  color-scheme: dark;
+}
+
+.playground > footer {
+  margin-top: 20px;
+  font-size: 13px;
+}
+
+@media (max-width: 480px) {
+  .stage {
+    padding: 8px;
+  }
+
+  .component-frame {
+    padding: 12px;
+  }
+}

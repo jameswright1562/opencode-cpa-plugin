@@ -41,8 +41,12 @@
     "format:check": "prettier --check .",
     "build:gui": "vite build",
     "dev:gui": "vite build --watch",
+    "dev:preview": "vite --config vite.preview.config.ts",
+    "build:preview": "vite build --config vite.preview.config.ts",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run build:gui",
-    "test": "bun test"
+    "test": "bun test",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "dependencies": {
     "@opencode/plugin": "latest"
@@ -58,7 +62,12 @@
     "solid-js": "1.9.15",
     "typescript": "5.8.2",
     "vite": "7.3.6",
-    "vite-plugin-solid": "2.11.10"
+    "vite-plugin-solid": "2.11.10",
+    "vitest": "latest",
+    "@vitest/browser-playwright": "latest",
+    "@vitest/coverage-v8": "latest",
+    "playwright": "latest",
+    "@types/node": "^22"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.0",

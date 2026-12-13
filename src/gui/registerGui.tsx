@@ -1,15 +1,25 @@
 import { Command, ComposerPill, MenuItem, Panel, SettingsPage, TitlebarItem, type Plugin } from "@opencode/plugin/gui"
 import { createSignal, onMount } from "solid-js"
 import { Cpa } from "../rpc"
-import type { definition } from "./definition"
-import { CpaSettings, Dashboard, type AccountRow, type Loader, type QuotaSnapshot } from "./page"
+import type { definition } from "./pluginDefinition"
+import { Dashboard } from "./Dashboard"
+import { Settings } from "./Settings"
+import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./types"
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const loader: Loader = {
-    accounts: async () => ((await ctx.client.rpc(Cpa).accounts({})) as unknown as { accounts: AccountRow[] }).accounts,
-    overview: async () => (await ctx.client.rpc(Cpa).overview({})) as never,
+  const loader: CpaDataSource = {
+    accounts: async () => ((await ctx.client.rpc(Cpa).accounts({})) as unknown as { accounts: CpaAccount[] }).accounts,
+    overview: async () => (await ctx.client.rpc(Cpa).overview({})) as unknown as { total?: UsageTotals },
     quota: async () => ((await ctx.client.rpc(Cpa).quota({})) as unknown as { snapshots: QuotaSnapshot[] }).snapshots,
     refreshAccount: async (accountID: string) => ctx.client.rpc(Cpa).refreshAccount({ accountID }),
+    subscribe: (onChange) => {
+      const stopUsage = ctx.client.rpc(Cpa).events.on("usage.updated", onChange)
+      const stopAccount = ctx.client.rpc(Cpa).events.on("account.updated", onChange)
+      return () => {
+        stopUsage()
+        stopAccount()
+      }
+    },
   }
 
   const [healthy, setHealthy] = createSignal<number | undefined>(undefined)
@@ -81,7 +91,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
             },
           ]
         : [],
-    render: (props) => <Dashboard sessionID={props.session.id} loader={loader} />,
+    render: () => <Dashboard loader={loader} />,
   })
 
   ctx.add(SettingsPage, {
@@ -90,7 +100,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("settings.title")
     },
-    render: () => <CpaSettings loader={loader} />,
+    render: () => <Settings loader={loader} />,
   })
 
   ctx.add(

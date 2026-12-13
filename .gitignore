@@ -2,3 +2,8 @@ node_modules
 dist
 *.log
 *.tgz
+
+*storybook.log
+storybook-static
+
+.c_preview

@@ -81,6 +81,54 @@ bun test
 bun run dev:gui # rebuild dist/gui-experimental.cjs on change
 ```
 
+### Browser component preview
+
+Run `bun run dev:preview` and open the local URL printed in the terminal
+(normally `http://127.0.0.1:5173`). You can open that URL in VS Code's integrated
+browser to keep the preview beside your code.
+
+The [playground](./preview/Playground.tsx) renders the actual
+[dashboard](./src/gui/Dashboard.tsx) and [CPA Settings](./src/gui/Settings.tsx)
+with [synthetic data](./preview/mockCpaData.ts). Use the Component selector to switch,
+or open `http://127.0.0.1:5173/?component=settings` directly.
+Choose healthy accounts, no accounts, exhausted quotas, an unreachable server,
+slow loading, a failed refresh, unavailable quotas, or unknown quota values.
+Adjust the panel width or background. Source edits update live.
+No account credentials, network API calls, or running OpenCode instance are
+needed. A scenario change remounts the view so its initial loading runs
+again with the selected data.
+
+Both views render the same [account components](./src/gui/components/) and
+[scoped styles](./src/gui/accounts.css) in preview and in OpenCode; no SDK
+context or host-control mocks are required. The styles inherit the host font
+and foreground colour. Refresh simulates a short request, updates the mock
+quota, and exercises the real loading and error handling. Check the full desktop
+integration in OpenCode; the terminal UI is separate.
+
+### GUI structure
+
+- [Dashboard](./src/gui/Dashboard.tsx) adds the seven-day usage summary.
+- [Settings](./src/gui/Settings.tsx) uses the same account management layout.
+- [AccountsPage](./src/gui/components/AccountsPage.tsx) composes the shared page;
+  [AccountCard](./src/gui/components/AccountCard.tsx),
+  [QuotaBar](./src/gui/components/QuotaBar.tsx), and
+  [UsageSummary](./src/gui/components/UsageSummary.tsx) render reusable UI pieces.
+- [useCpaData](./src/gui/useCpaData.ts) manages polling, host-event subscriptions,
+  refresh actions, partial failures, and stale-request protection.
+- [quota](./src/gui/quota.ts) selects account-wide snapshots and formats quota data.
+- [registerGui](./src/gui/registerGui.tsx) connects the desktop views to CPA RPC,
+  commands, settings navigation, and the composer pill.
+
+Data reloads every 30 seconds and on account/usage events. Account refresh uses
+the existing RPC to refresh credentials and discover models, then reloads the
+accounts and latest stored quotas. It does not claim that stored quota snapshots
+are live upstream readings; each account shows its quota snapshot time.
+
+[The preview Vite configuration](./vite.preview.config.ts) is independent of the
+desktop plugin bundler. `bun run dev:gui` still watches the desktop bundle;
+`bun run dev:preview` starts the browser server. To verify the playground build,
+run `bun run build:preview`; its output goes to `dist/preview`.
+
 The package is self-contained and npm-publishable (`@opencode/plugin` is a
 normal dependency; no local-path links):
 
