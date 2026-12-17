@@ -16,7 +16,11 @@ export function AccountCard(props: {
   preferences: CpaPreferences
   controls?: JSX.Element
 }) {
-  const exhausted = () => props.quota?.windows.some((window) => quotaPercent(window.usedPercent) === 100)
+  const windows = () =>
+    (props.quota?.windows ?? []).filter(
+      (window) => window.usedPercent !== undefined || window.resetsAt !== undefined,
+    )
+  const exhausted = () => windows().some((window) => quotaPercent(window.usedPercent) === 100)
   const name = () => accountDisplayName(props.account, props.preferences)
   const state = () => (props.account.disabled ? "Disabled" : exhausted() ? "Limit reached" : "Active")
   return (
@@ -50,10 +54,15 @@ export function AccountCard(props: {
 
       <div class="cpa-quotas">
         <Show
-          when={props.quota?.windows.length}
-          fallback={<p class="cpa-muted">Quota information is not available yet.</p>}
+          when={windows().length}
+          fallback={
+            <p class="cpa-muted">
+              5-hour and weekly limits are not reported for this sign-in. Request token totals are in the summary
+              above.
+            </p>
+          }
         >
-          <For each={props.quota?.windows}>
+          <For each={windows()}>
             {(window) => (
               <QuotaBar
                 window={window}

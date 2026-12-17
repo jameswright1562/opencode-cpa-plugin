@@ -31,7 +31,7 @@ accounts when a request fails or a quota is exhausted.
   account aliases, privacy options, compact layouts, and warning thresholds.
 - **Recorded usage.** Inspect requests, failures, token counts, latency,
   and estimated costs through agent tools and daily usage rollups.
-- **Account management.** Import or remove accounts, name and enable providers,
+- **Account management.** Sign in with ChatGPT in the browser, or import or remove accounts, name and enable providers,
   choose exposed models, and check credentials, quota, and reset times.
 - **Agent account selection.** Compare live quota and recorded usage before
   choosing an explicit provider/model for a subagent.
@@ -86,21 +86,26 @@ For a source checkout, see the [local development guide](./docs/DEVELOPMENT.md).
 
 ## Connect your accounts
 
-Point `accountsDir` at a folder containing existing Codex account JSON files.
-The loader supports CPA/CLIProxyAPI, Codex CLI, and supported token-sharing
-formats. This plugin does not provide a sign-in flow.
+Sign in from **Settings → CPA accounts → Continue with ChatGPT**, or from
+`/cpa-settings` → **Providers, accounts, and live checks**. The browser opens on
+the computer running OpenCode. After you approve ChatGPT plan usage, the plugin
+saves that account and sends its requests to the Responses API.
+
+Existing Codex account files still work. The loader supports CPA/CLIProxyAPI,
+Codex CLI, and supported token-sharing formats.
 
 1. Put account files in `.cli-proxy-api` in your home directory, or set
-   `accountsDir` to the folder you already use.
+   `accountsDir` to the folder you already use. Skip this when you only sign in
+   from the button.
 2. Start or reload OpenCode. The plugin creates its own working copies and
    discovers each account's models.
 3. Open `/models` and select a provider/model such as `cpa-personal/<model>`.
 4. Open **CPA Usage** on desktop, or run `/cpa` in the terminal.
 
-Alternatively, open **Settings → CPA accounts → Connect an account**, enter the
+You can also open **Settings → CPA accounts → Connect an account**, enter the
 absolute path to an existing sign-in JSON file, and select **Import account**.
-The terminal offers the same action under `/cpa-settings` → **Providers, accounts,
-and live checks**. This works even when the source account folder does not exist.
+The terminal offers the same action. This works even when the source account
+folder does not exist.
 
 New source files are picked up by the folder watcher or background scan.
 Credential refresh updates only the plugin's working copies; source files are
@@ -241,7 +246,7 @@ token allowance.
 
 Check that `accountsDir` points to a readable folder with supported account JSON
 files. Unreadable or invalid files are skipped. Use an absolute path for custom
-directories. Existing credentials are required; there is no login page.
+directories. Use **Continue with ChatGPT**, or point `accountsDir` at existing account files.
 
 </details>
 

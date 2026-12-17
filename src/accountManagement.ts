@@ -198,6 +198,51 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
         await options.storage.set(KEY, saved)
         return readAccounts(saved)
       }),
+    saveSignedInAccount: (raw: unknown) =>
+      serial(async () => {
+        let account: AccountRecord
+        try {
+          validateAuthFile(raw)
+          account = parseAccountFile("", raw)
+          if (account.source === "siwc") {
+            if (!account.clientID || account.clientID === "dynamic_agent_client") throw new Error("Invalid sign-in")
+          } else if (!account.refreshToken || !account.accountID) throw new Error("Invalid sign-in")
+          if (!account.refreshToken) throw new Error("Invalid sign-in")
+        } catch {
+          throw new Error("ChatGPT sign-in could not be saved.")
+        }
+        const saved = await state()
+        const existing = current.find((row) => row.id === account.id)
+        const dest =
+          existing?.filePath ??
+          join(
+            options.copyDir,
+            `${account.source === "siwc" ? "siwc" : "codex"}-${createHash("sha256").update(account.id).digest("hex").slice(0, 24)}.json`,
+          )
+        account.filePath = dest
+        await writeJSONAtomic(dest, serializeAccount(account))
+        if (existing) {
+          existing.accessToken = account.accessToken
+          existing.refreshToken = account.refreshToken
+          existing.idToken = account.idToken
+          existing.expiresAt = account.expiresAt
+          existing.clientID = account.clientID
+          existing.email = account.email
+          existing.planType = account.planType
+          existing.source = account.source
+          existing.extra = account.extra
+          existing.accountID = account.accountID
+          existing.filePath = dest
+          if (existing.disabledByAuth) {
+            existing.disabled = undefined
+            existing.disabledByAuth = undefined
+          }
+        }
+        const created = !existing
+        saved.removed = saved.removed.filter((id) => id !== account.id)
+        await options.storage.set(KEY, saved)
+        return { accounts: await readAccounts(saved), created }
+      }),
     removeAccount: (input: { accountID: string }) =>
       serial(async () => {
         await assertSeparateDirs()
@@ -287,6 +332,19 @@ export async function checkAccountHealth(
   try {
     const token = await refreshAccount(account, input.forceRefresh ?? false)
     result.expiresAt = account.expiresAt
+    if (account.source === "siwc") {
+      if (account.disabledByAuth && !account.removed) {
+        account.disabled = undefined
+        account.disabledByAuth = undefined
+      }
+      return {
+        ...result,
+        credentials: "valid",
+        quota: "unavailable",
+        message:
+          "Credentials checked. Recorded token totals still update from requests. ChatGPT plan windows are not on this sign-in.",
+      }
+    }
     const usage = await fetchWhamUsage(account, token)
     if (!usage)
       return {

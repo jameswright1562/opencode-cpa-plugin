@@ -12,6 +12,7 @@ export async function openTuiManagement(
     const action = await ui.dialog.select({
       title: "CPA account management",
       options: [
+        { value: "signin", title: "Continue with ChatGPT", description: "Open the browser and sign in" },
         { value: "import", title: "Import an account", description: "Use an existing sign-in JSON file" },
         { value: "provider", title: "Edit a provider", description: "Name, enablement, and models" },
         { value: "check", title: "Check credentials, quota, and reset times" },
@@ -20,6 +21,22 @@ export async function openTuiManagement(
       ],
     })
     if (!action) return
+    if (action === "signin") {
+      try {
+        await source.signInChatGpt()
+      } catch (err) {
+        const message = err instanceof Error ? err.message : ""
+        ui.toast.show({
+          message:
+            message.startsWith("ChatGPT") || message.startsWith("Sign-in") || message.startsWith("A ChatGPT")
+              ? message
+              : "Could not complete ChatGPT sign-in. Try again.",
+        })
+        return
+      }
+      ui.toast.show({ message: "Codex account connected. 5-hour and weekly limits update from requests." })
+      return
+    }
     if (action === "import") {
       const filePath = await ui.dialog.prompt({
         title: "Account file path",

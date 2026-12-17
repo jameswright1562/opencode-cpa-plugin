@@ -43,6 +43,17 @@ export function createPreviewManagement(base: CpaDataSource) {
       })
       emit()
     },
+    signInChatGpt: async () => {
+      const count = imported.length + 1
+      imported.push({
+        id: `demo-chatgpt-${count}`,
+        slug: `chatgpt-${count}`,
+        email: `chatgpt-${count}@example.com`,
+        planType: "plus",
+        models: ["gpt-6.1-sol"],
+      })
+      emit()
+    },
     removeAccount: async ({ accountID }) => {
       await provider(accountID)
       removed.add(accountID)

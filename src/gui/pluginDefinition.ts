@@ -12,6 +12,8 @@ export const definition = Plugin.define({
       "command.refresh": "Reload CPA data",
       "command.group": "CPA",
       "panel.title": "CPA Usage",
+      "logs.title": "CPA Logs",
+      "logs.command": "Open CPA logs",
       "settings.title": "CPA accounts",
       "settings.description":
         "Manage ChatGPT and Codex accounts, quota display, and shared desktop and terminal preferences.",

@@ -4,10 +4,12 @@ import { Cpa } from "../rpc"
 import type { definition } from "./pluginDefinition"
 import { Dashboard } from "./Dashboard"
 import { Settings } from "./Settings"
+import { LogsPanel } from "./components/LogsPanel"
 import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "../cpaData"
 import type { PreferencesSource } from "../preferences"
 import { usePreferences } from "../usePreferences"
 import type { ManagementSource } from "../managementData"
+import { normalizeLogLine } from "../pluginLog"
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const loader: CpaDataSource = {
@@ -42,6 +44,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
       >,
     updateProvider: (input) => ctx.client.rpc(Cpa).updateProvider(input),
     importAccount: (input) => ctx.client.rpc(Cpa).importAccount(input),
+    signInChatGpt: () => ctx.client.rpc(Cpa).signInChatGpt({}),
     removeAccount: (input) => ctx.client.rpc(Cpa).removeAccount(input),
     checkAccount: async (input) =>
       (await ctx.client.rpc(Cpa).checkAccount(input)) as unknown as Awaited<
@@ -60,6 +63,26 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     const preferences = usePreferences(preferenceSource)
 
     return <Settings loader={loader} preferences={preferences} management={management} />
+  }
+
+  function LogsView() {
+    return (
+      <LogsPanel
+        load={async () => {
+          const result = (await ctx.client.rpc(Cpa).logs({})) as { lines?: unknown[] }
+          return (result.lines ?? []).flatMap((line) => {
+            const normalized = normalizeLogLine(line)
+            return normalized ? [normalized] : []
+          })
+        }}
+        subscribe={(onLine) =>
+          ctx.client.rpc(Cpa).events.on("log.added", (event) => {
+            const line = normalizeLogLine(event.data)
+            if (line) onLine(line)
+          })
+        }
+      />
+    )
   }
 
   const [healthy, setHealthy] = createSignal<number | undefined>(undefined)
@@ -91,6 +114,20 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   )
 
   ctx.add(
+    Command,
+    (): Command => ({
+      id: "open-logs",
+      title: ctx.t("logs.command"),
+      group: ctx.t("command.group"),
+      slash: { name: "cpa-logs" },
+      run: () => {
+        const session = ctx.sessions.current()
+        if (session) ctx.layout.open(`${ctx.id}:logs`, session)
+      },
+    }),
+  )
+
+  ctx.add(
     MenuItem,
     (): MenuItem => ({
       menu: "session.panel",
@@ -103,6 +140,23 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
       run: () => {
         const session = ctx.sessions.current()
         if (session) ctx.layout.open(`${ctx.id}:main`, session)
+      },
+    }),
+  )
+
+  ctx.add(
+    MenuItem,
+    (): MenuItem => ({
+      menu: "session.panel",
+      id: "logs",
+      title: ctx.t("logs.title"),
+      icon: ctx.icons.logo,
+      keybind: `${ctx.id}.open-logs`,
+      order: 41,
+      opened: !!ctx.sessions.current() && ctx.layout.state(`${ctx.id}:logs`, ctx.sessions.current()!) !== "closed",
+      run: () => {
+        const session = ctx.sessions.current()
+        if (session) ctx.layout.open(`${ctx.id}:logs`, session)
       },
     }),
   )
@@ -132,6 +186,33 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
           ]
         : [],
     render: () => <DashboardView />,
+  })
+
+  ctx.add(Panel, {
+    id: "logs",
+    region: "side",
+    width: 420,
+    mobile: {
+      get title() {
+        return ctx.t("logs.title")
+      },
+      order: 46,
+      kind: "menu",
+      icon: ctx.icons.logo,
+    },
+    list: (input) =>
+      input.open.includes("logs")
+        ? [
+            {
+              id: "logs",
+              fallback: true,
+              get title() {
+                return ctx.t("logs.title")
+              },
+            },
+          ]
+        : [],
+    render: () => <LogsView />,
   })
 
   ctx.add(SettingsPage, {

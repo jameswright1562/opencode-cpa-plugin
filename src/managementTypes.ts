@@ -8,7 +8,7 @@ export type AccountHealthCheck = {
   checkedAt: number
   expiresAt: number
   credentials: "valid" | "error"
-  quota: "updated" | "error"
+  quota: "updated" | "error" | "unavailable"
   snapshot?: QuotaSnapshot
   message?: string
 }

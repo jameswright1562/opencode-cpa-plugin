@@ -255,3 +255,55 @@ test("successful live checks recover transient authentication failures but prese
   expect(intentional.disabled).toBe("token refresh failed (401)")
   expect(serializeAccount(intentional).disabled).toBe("token refresh failed (401)")
 })
+
+test("codex browser sign-in saves a local account that can use Codex quota", async () => {
+  const value = await createFixture()
+  await rm(value.sourceDir, { recursive: true })
+  const raw = {
+    type: "codex",
+    access_token: "codex-access",
+    refresh_token: "codex-refresh",
+    id_token: "id-token",
+    account_id: "acct-1",
+    email: "person@example.com",
+    plan_type: "plus",
+    expired: "2099-01-01T00:00:00Z",
+  }
+  const saved = await value.manager.saveSignedInAccount(raw)
+  expect(saved.created).toBe(true)
+  expect(saved.accounts[0]?.source).toBe("cpa")
+  expect(saved.accounts[0]?.clientID).toBe("app_EMoamEEZ73f0CkXaXp7hrann")
+  expect(saved.accounts[0]?.filePath).toContain("codex-")
+})
+
+test("chatgpt plan sign-in saves a local account and skips the codex quota endpoint", async () => {
+  const value = await createFixture()
+  await rm(value.sourceDir, { recursive: true })
+  const raw = {
+    access_token: "plan-access",
+    refresh_token: "plan-refresh",
+    id_token: "id-token",
+    client_id: "oaiapp_test",
+    account_id: "user-1",
+    email: "person@example.com",
+    plan_type: "plus",
+    expired: "2099-01-01T00:00:00Z",
+    ext_agent_host_id: "urn:uuid:11111111-1111-4111-8111-111111111111",
+  }
+  const saved = await value.manager.saveSignedInAccount(raw)
+  expect(saved.created).toBe(true)
+  expect(saved.accounts[0]?.source).toBe("siwc")
+  expect(saved.accounts[0]?.clientID).toBe("oaiapp_test")
+  const again = await value.manager.saveSignedInAccount({ ...raw, access_token: "plan-access-2" })
+  expect(again.created).toBe(false)
+  expect(again.accounts).toHaveLength(1)
+  expect(again.accounts[0]?.accessToken).toBe("plan-access-2")
+  globalThis.fetch = (async () => {
+    throw new Error("codex quota should not be called")
+  }) as unknown as typeof fetch
+  const health = await checkAccountHealth(again.accounts[0]!, { saveQuota: async () => {} })
+  expect(health.credentials).toBe("valid")
+  expect(health.quota).toBe("unavailable")
+  expect(health.message).toContain("token totals")
+  expect(JSON.stringify(health)).not.toContain("plan-access")
+})

@@ -78,6 +78,33 @@ test("terminal settings catch failed saves without exposing server errors", asyn
   expect(s.messages).toEqual(["Could not load or save settings. Check the connection and try again."])
 })
 
+test("show recent logs prints plain text", async () => {
+  const alerts: string[] = []
+  const source: PreferencesSource = {
+    get: async () => DEFAULT_PREFERENCES,
+    update: async () => DEFAULT_PREFERENCES,
+    setQuotaDisplay: async () => {},
+    subscribe: () => () => {},
+  }
+  const context = {
+    ui: {
+      dialog: {
+        select: async () => "logs",
+        prompt: async () => undefined,
+        alert: async (options: { message: string }) => {
+          alerts.push(options.message)
+        },
+      },
+      toast: { show: () => undefined },
+    },
+  } as unknown as Pick<Plugin.Context, "ui">
+  await openTuiSettings(context, source, accounts, undefined, async () => [
+    { timestamp: 0, level: "error", message: "Quota check for same@example.test: error" },
+  ])
+  expect(alerts[0]).toContain("Quota check for same@example.test: error")
+  expect(alerts[0]).not.toContain("private-access")
+})
+
 test("the native terminal renderer displays the configured shared summary", async () => {
   const { createTestRenderer } = await import("@opentui/core/testing")
   const { TextRenderable } = await import("@opentui/core")

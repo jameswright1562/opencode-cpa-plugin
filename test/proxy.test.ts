@@ -86,6 +86,25 @@ async function setup() {
           { status: 429, headers: { "x-codex-primary-used-percent": "100" } },
         )
       }
+      if (body.model === "gpt-quota") {
+        return new Response(
+          [
+            `event: codex.rate_limits\ndata: ${JSON.stringify({
+              type: "codex.rate_limits",
+              plan_type: "plus",
+              rate_limits: {
+                primary: { used_percent: 42, reset_at: 1_900_000_000 },
+                secondary: { used_percent: 7, reset_at: 1_900_100_000 },
+              },
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({
+              type: "response.completed",
+              response: { usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+            })}\n\n`,
+          ].join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
       const events = [
         `event: response.created\ndata: ${JSON.stringify({ type: "response.created" })}\n\n`,
         `event: response.completed\ndata: ${JSON.stringify({
@@ -161,6 +180,165 @@ test("rejects models the pinned account lacks, without calling upstream", async 
   }
 })
 
+test("codex requests pin the session cache key and send developer prompts", async () => {
+  const account = fixtureAccount()
+  let seen:
+    | { session: string | null; thread: string | null; body: Record<string, unknown> }
+    | undefined
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      seen = {
+        session: req.headers.get("session-id"),
+        thread: req.headers.get("thread-id"),
+        body: (await req.json()) as Record<string, unknown>,
+      }
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response: { usage: {} } })}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    },
+  })
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+    upstreamBase: `http://127.0.0.1:${upstream.port}`,
+  })
+  try {
+    const res = await handler(
+      new Request("http://localhost/v1/acct/tester/responses", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer local-token",
+          "content-type": "application/json",
+          "session-id": "ses_cache",
+        },
+        body: JSON.stringify({
+          model: "gpt-test",
+          stream: true,
+          store: true,
+          temperature: 0,
+          previous_response_id: "resp_old",
+          prompt_cache_key: "per-request",
+          prompt_cache_retention: "24h",
+          input: [
+            { role: "system", content: "Be brief." },
+            { role: "user", content: "Hi" },
+          ],
+        }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(seen?.session).toBe("ses_cache")
+    expect(seen?.thread).toBe("ses_cache")
+    expect(seen?.body.prompt_cache_key).toBe("ses_cache")
+    expect(seen?.body.prompt_cache_retention).toBeUndefined()
+    expect(seen?.body.previous_response_id).toBeUndefined()
+    expect(seen?.body.temperature).toBeUndefined()
+    expect(seen?.body.store).toBe(false)
+    expect(seen?.body.input).toEqual([
+      { role: "developer", content: "Be brief." },
+      { role: "user", content: "Hi" },
+    ])
+  } finally {
+    upstream.stop(true)
+  }
+})
+
+test("siwc accounts call the Responses API and drop unsupported fields", async () => {
+  const account = parseAccountFile("/tmp/siwc.json", {
+    access_token: "plan-access",
+    refresh_token: "plan-refresh",
+    client_id: "oaiapp_test",
+    account_id: "sub-1",
+    email: "plan@example.com",
+    expired: "2099-01-01T00:00:00Z",
+  })
+  account.slug = "plan"
+  account.models = ["gpt-6.1-sol"]
+  let seen:
+    | { url: string; authorization: string | null; account: string | null; body: Record<string, unknown> }
+    | undefined
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      seen = {
+        url: req.url,
+        authorization: req.headers.get("authorization"),
+        account: req.headers.get("chatgpt-account-id"),
+        body: (await req.json()) as Record<string, unknown>,
+      }
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response: { usage: {} } })}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    },
+  })
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+    upstreamBase: "http://127.0.0.1:1",
+    responsesBase: `http://127.0.0.1:${upstream.port}`,
+  })
+  try {
+    const res = await handler(
+      new Request("http://localhost/v1/acct/plan/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer local-token", "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-6.1-sol",
+          temperature: 0,
+          previous_response_id: "resp_old",
+          store: true,
+          stream: false,
+          input: [
+            { role: "system", content: "Be brief." },
+            { role: "user", content: "Hi" },
+          ],
+        }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(seen?.url).toBe(`http://127.0.0.1:${upstream.port}/responses`)
+    expect(seen?.authorization).toBe("Bearer plan-access")
+    expect(seen?.account).toBeNull()
+    expect(seen?.body.temperature).toBeUndefined()
+    expect(seen?.body.previous_response_id).toBeUndefined()
+    expect(seen?.body.store).toBe(false)
+    expect(seen?.body.stream).toBe(true)
+    expect(seen?.body.instructions).toBe("Be brief.")
+    expect(seen?.body.input).toEqual([{ role: "user", content: "Hi" }])
+  } finally {
+    upstream.stop(true)
+  }
+})
+
+test("codex route stores 5-hour and weekly windows from codex.rate_limits", async () => {
+  const { store, account, proxy, upstream } = await setup()
+  account.models = ["gpt-quota"]
+  try {
+    const res = await call(proxy, "tester", { model: "gpt-quota", stream: true, input: [] })
+    expect(res.status).toBe(200)
+    await res.text()
+    let quota: Awaited<ReturnType<typeof store.latestQuota>> = []
+    for (let i = 0; i < 20; i++) {
+      quota = await store.latestQuota(account.id)
+      if (quota.length > 0) break
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    expect(quota[0]?.planType).toBe("plus")
+    expect(quota[0]?.windows).toEqual([
+      { name: "primary", usedPercent: 42, resetsAt: 1_900_000_000_000 },
+      { name: "secondary", usedPercent: 7, resetsAt: 1_900_100_000_000 },
+    ])
+  } finally {
+    proxy.stop(true)
+    upstream.stop(true)
+  }
+})
+
 test("records 429 and quota headers, rejects bad local token", async () => {
   const { store, account, proxy, upstream } = await setup()
   account.models = ["gpt-429"]
@@ -174,6 +352,45 @@ test("records 429 and quota headers, rejects bad local token", async () => {
     expect(quota.length).toBeGreaterThan(0)
   } finally {
     proxy.stop(true)
+    upstream.stop(true)
+  }
+})
+
+test("upstream HTTP failure is logged without tokens or the response body", async () => {
+  const { createPluginLog } = await import("../src/pluginLog")
+  const account = fixtureAccount()
+  const log = createPluginLog()
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new Response("secret-body-token fake-access", { status: 502 }),
+  })
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+    upstreamBase: `http://127.0.0.1:${upstream.port}`,
+    log,
+  })
+  try {
+    const res = await handler(
+      new Request("http://localhost/v1/acct/tester/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer local-token", "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-test", input: [] }),
+      }),
+    )
+    expect(res.status).toBe(502)
+    const text = log
+      .recent()
+      .map((line) => line.message)
+      .join("\n")
+    expect(log.recent().some((line) => line.level === "error" && line.message.includes("HTTP 502"))).toBe(true)
+    expect(text).not.toContain("local-token")
+    expect(text).not.toContain("fake-access")
+    expect(text).not.toContain("fake-refresh")
+    expect(text).not.toContain("secret-body-token")
+  } finally {
     upstream.stop(true)
   }
 })

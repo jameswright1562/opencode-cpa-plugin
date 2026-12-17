@@ -48,8 +48,15 @@ export function useAccountManagement(source: ManagementSource) {
         setStatus(message)
       }
       return true
-    } catch {
-      if (!disposed) setError("The action could not be completed. Check the account file or connection and try again.")
+    } catch (err) {
+      if (!disposed) {
+        const message = err instanceof Error ? err.message : ""
+        setError(
+          message.startsWith("ChatGPT") || message.startsWith("Sign-in") || message.startsWith("A ChatGPT")
+            ? message
+            : "The action could not be completed. Check the account file or connection and try again.",
+        )
+      }
       return false
     } finally {
       if (!disposed) setBusy(false)
@@ -67,9 +74,22 @@ export function AccountImportPanel(props: { management: AccountManagementControl
     <section class="cpa-preferences" aria-label="Connect an account">
       <h3>Connect an account</h3>
       <p class="cpa-setting-help cpa-muted">
-        Import a CPA, Codex CLI, or token-sharing sign-in JSON file from this computer. The original file stays
-        untouched.
+        Continue with ChatGPT opens the Codex browser sign-in on this computer. You can also import a CPA, Codex CLI,
+        or token-sharing sign-in JSON file. The original file stays untouched.
       </p>
+      <button
+        class="cpa-button"
+        type="button"
+        disabled={props.management.busy()}
+        onClick={() =>
+          void props.management.run(
+            () => props.management.source.signInChatGpt(),
+            "Codex account connected. 5-hour and weekly limits update from requests.",
+          )
+        }
+      >
+        Continue with ChatGPT
+      </button>
       <form
         class="cpa-name-form"
         onSubmit={async (event) => {
@@ -98,9 +118,7 @@ export function AccountImportPanel(props: { management: AccountManagementControl
           Import account
         </button>
       </form>
-      <p class="cpa-setting-help cpa-muted">
-        Use an absolute path on the computer running OpenCode. This does not open a new sign-in flow.
-      </p>
+      <p class="cpa-setting-help cpa-muted">Use an absolute path on the computer running OpenCode.</p>
       <Show when={props.management.loading()}>
         <p role="status" class="cpa-setting-help">
           Loading provider settings…

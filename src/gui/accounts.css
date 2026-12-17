@@ -546,3 +546,33 @@
     margin-left: 46px;
   }
 }
+.cpa-view.is-panel.cpa-logs {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.cpa-log-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.cpa-log-line {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cpa-log-line.is-error {
+  color: light-dark(#a03c45, #ffa0a7);
+}
+.cpa-log-level {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}

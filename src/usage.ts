@@ -1,3 +1,6 @@
+import { quotaFromRateLimitEvent } from "./codex"
+import type { QuotaSnapshot } from "./store"
+
 export type Observed = {
   model?: string
   responseModel?: string
@@ -11,11 +14,14 @@ export type Observed = {
   latencyMs?: number
   status: number
   failed: boolean
+  quota?: QuotaSnapshot
 }
 
 type UsageShape = {
   input_tokens?: number
   output_tokens?: number
+  prompt_tokens?: number
+  completion_tokens?: number
   total_tokens?: number
   input_tokens_details?: { cached_tokens?: number }
   output_tokens_details?: { reasoning_tokens?: number }
@@ -23,9 +29,13 @@ type UsageShape = {
 
 function applyUsage(obs: Observed, usage: UsageShape | undefined) {
   if (!usage) return
-  obs.inputTokens = usage.input_tokens
-  obs.outputTokens = usage.output_tokens
-  obs.totalTokens = usage.total_tokens
+  const input = usage.input_tokens ?? usage.prompt_tokens
+  const output = usage.output_tokens ?? usage.completion_tokens
+  const total = usage.total_tokens ?? (input !== undefined && output !== undefined ? input + output : undefined)
+  if (input === undefined && output === undefined && total === undefined) return
+  obs.inputTokens = input
+  obs.outputTokens = output
+  obs.totalTokens = total
   obs.cachedTokens = usage.input_tokens_details?.cached_tokens
   obs.reasoningTokens = usage.output_tokens_details?.reasoning_tokens
 }
@@ -58,10 +68,13 @@ export function observeStream(
     if (!data || data === "[DONE]") return
     try {
       const event = JSON.parse(data) as Record<string, any>
-      if (event.type === "response.completed") {
-        obs.responseModel = event.response?.model
-        applyUsage(obs, event.response?.usage)
+      const usage = (event.response?.usage ?? event.usage) as UsageShape | undefined
+      if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if (event.response?.model) obs.responseModel = event.response.model
+        applyUsage(obs, usage)
       }
+      const quota = quotaFromRateLimitEvent(event)
+      if (quota) obs.quota = quota
       if (event.type === "response.failed" || event.type === "error") obs.failed = true
     } catch {
       // Partial JSON across chunks is handled by buffering; ignore the rest.

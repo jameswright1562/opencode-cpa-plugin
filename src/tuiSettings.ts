@@ -18,12 +18,14 @@ type Setting =
   | "accounts"
   | "reset"
   | "management"
+  | "logs"
 
 export async function openTuiSettings(
   context: Pick<Plugin.Context, "ui">,
   source: PreferencesSource,
   loadAccounts: () => Promise<CpaAccount[]>,
   management?: ManagementSource,
+  loadLogs?: () => Promise<readonly { timestamp: number; level: string; message: string }[]>,
 ): Promise<void> {
   const ui = context.ui
   try {
@@ -79,11 +81,27 @@ export async function openTuiSettings(
         },
         { title: "Account names and visibility", value: "accounts" },
         { title: "Reset display settings", value: "reset", description: "Preserves account names and visibility" },
+        ...(loadLogs
+          ? [{ title: "Show recent logs", value: "logs" as const, description: "Plain text from this session" }]
+          : []),
       ],
     })
     if (!setting) return
     if (setting === "management" && management) {
       await openTuiManagement(context, management, loadAccounts)
+      return
+    }
+    if (setting === "logs") {
+      try {
+        const lines = (await loadLogs?.()) ?? []
+        const message =
+          lines.length === 0
+            ? "No log lines yet."
+            : lines.map((line) => `${new Date(line.timestamp).toISOString()} ${line.level} ${line.message}`).join("\n")
+        await ui.dialog.alert({ title: "CPA logs", message })
+      } catch {
+        await ui.dialog.alert({ title: "CPA logs", message: "Could not load logs." })
+      }
       return
     }
     async function choose<T>(dialogTitle: string, selected: T, choices: readonly (readonly [T, string])[]) {

@@ -47,6 +47,7 @@ export const Cpa = Rpc.define({
       },
       output: Out,
     },
+    logs: { input: Empty, output: Out },
     refreshAccount: {
       input: {
         type: "object",
@@ -116,6 +117,10 @@ export const Cpa = Rpc.define({
         additionalProperties: false,
         properties: { filePath: { type: "string" } },
       },
+      output: Out,
+    },
+    signInChatGpt: {
+      input: Empty,
       output: Out,
     },
     removeAccount: {
@@ -199,6 +204,18 @@ export const Cpa = Rpc.define({
     },
     "preferences.updated": {
       schema: Empty,
+    },
+    "log.added": {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          timestamp: { type: "number" },
+          level: { type: "string", enum: ["info", "error"] },
+          message: { type: "string" },
+        },
+        required: ["timestamp", "level", "message"],
+      },
     },
   },
 })

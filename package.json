@@ -63,8 +63,8 @@
     "@opencode/plugin": "latest"
   },
   "devDependencies": {
-    "@opentui/core": "0.5.17",
-    "@opentui/solid": "0.5.17",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "@tsconfig/bun": "1.0.9",
     "@types/bun": "1.4.0",
     "@typescript/native-preview": "7.0.0-dev.20251207.1",
@@ -81,8 +81,8 @@
     "@types/node": "^22"
   },
   "peerDependencies": {
-    "@opentui/core": ">=0.8.0",
-    "@opentui/solid": ">=0.8.0",
+    "@opentui/core": ">=0.9.18",
+    "@opentui/solid": ">=0.9.18",
     "solid-js": ">=1.9.0"
   },
   "prettier": {

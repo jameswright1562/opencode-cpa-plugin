@@ -11,10 +11,12 @@ import {
   createAccountUsageReport,
   type AccountUsageInput,
 } from "./accountUsage"
-import { discoverModels, fetchWhamUsage, type DiscoveredModel } from "./codex"
+import { discoverModels, fetchWhamUsage, setWhamStatusNote, type DiscoveredModel } from "./codex"
 import { createProxyHandler } from "./proxy"
+import { createPluginLog, logQuotaCheck } from "./pluginLog"
 import { Cpa } from "./rpc"
 import { createStore, type Store } from "./store"
+import { runCodexOAuthSignIn } from "./signIn"
 import { createPreferenceStore } from "./preferenceStore"
 import type { CpaPreferences } from "./preferences"
 
@@ -84,10 +86,20 @@ export default Plugin.define({
       await ctx.storage.set("proxyToken", localToken)
     }
 
+    let signInFlight: Promise<unknown> | undefined
+    const pluginLog = createPluginLog()
+    setWhamStatusNote((status, email) => {
+      const message = `wham/usage HTTP ${status} for ${email}`
+      if (status >= 400) pluginLog.error(message)
+      else pluginLog.info(message)
+    })
     let emitEvent: (
-      name: "usage.updated" | "account.updated" | "preferences.updated",
-      data: Record<string, string>,
+      name: "usage.updated" | "account.updated" | "preferences.updated" | "log.added",
+      data: object,
     ) => Promise<void> = async () => undefined
+    const stopLogEmit = pluginLog.subscribe((line) => {
+      void emitEvent("log.added", line)
+    })
     const emitUsage = (accountID: string, model: string) => emitEvent("usage.updated", { accountID, model })
     const emitAccount = (accountID: string, state: string) => emitEvent("account.updated", { accountID, state })
 
@@ -98,6 +110,7 @@ export default Plugin.define({
       localToken,
       onUsage: (account, event) => void emitUsage(account.id, event.model),
       onQuota: (account) => void emitAccount(account.id, "quota"),
+      log: pluginLog,
     })
 
     let server: ReturnType<typeof Bun.serve> | undefined
@@ -239,6 +252,7 @@ export default Plugin.define({
     async function checkAccount(account: AccountRecord, forceRefresh = false) {
       const wasDisabled = account.disabled
       const result = await checkAccountHealth(account, store, { forceRefresh })
+      logQuotaCheck(pluginLog, account, result)
       if (wasDisabled !== account.disabled) await reloadProviders()
       await emitAccount(account.id, result.quota === "updated" ? "quota" : "check_failed")
       return result
@@ -442,6 +456,32 @@ export default Plugin.define({
         await applyAccounts(await accountManager.importAccount(raw as { filePath: string }))
         return { imported: true } as never
       },
+      signInChatGpt: async () => {
+        if (signInFlight) {
+          pluginLog.error("Codex sign-in failed: already in progress")
+          throw new Error("A Codex sign-in is already in progress.")
+        }
+        pluginLog.info("Codex sign-in started")
+        const run = (async () => {
+          try {
+            const raw = await runCodexOAuthSignIn()
+            const saved = await accountManager.saveSignedInAccount(raw)
+            await applyAccounts(saved.accounts)
+            pluginLog.info("Codex sign-in succeeded")
+            return { signedIn: true, created: saved.created }
+          } catch (err) {
+            const message = err instanceof Error ? err.message : "Codex sign-in failed"
+            pluginLog.error(`Codex sign-in failed: ${message}`)
+            throw err
+          }
+        })()
+        signInFlight = run
+        try {
+          return (await run) as never
+        } finally {
+          if (signInFlight === run) signInFlight = undefined
+        }
+      },
       removeAccount: async (raw: unknown) => {
         await applyAccounts(await accountManager.removeAccount(raw as { accountID: string }))
         return { removed: true } as never
@@ -482,6 +522,7 @@ export default Plugin.define({
           }),
         ) as never
       },
+      logs: async () => json({ lines: pluginLog.recent() }) as never,
       refreshAccount: async (raw: unknown, context: any) => {
         const input = raw as { accountID: string }
         const account = accounts.find((a) => a.id === input.accountID)
@@ -586,14 +627,16 @@ export default Plugin.define({
           if (disposed) return
           if (account.disabled) continue
           try {
+            if (account.source === "siwc") continue
             const token = await refreshAccount(account)
             const wham = await fetchWhamUsage(account, token)
             if (wham) {
+              pluginLog.info(`Quota check for ${account.email}: updated`)
               await store.saveQuota(account.id, undefined, wham.snapshot)
               await emitAccount(account.id, "quota")
-            }
+            } else pluginLog.error(`Quota check for ${account.email}: error`)
           } catch {
-            // next tick retries
+            pluginLog.error(`Quota check for ${account.email}: error`)
           }
         }
       }
@@ -626,12 +669,15 @@ export default Plugin.define({
       }
     }
 
+    pluginLog.info(`CPA loaded (${accounts.length} accounts, proxy ${owned ? "owned" : "adopted"} on :${port})`)
     console.log(`[cpa] loaded (${accounts.length} accounts, proxy ${owned ? "owned" : "adopted"} on :${port})`)
     return () => {
       disposed = true
       clearTimeout(watchTimer)
       for (const timer of timers) clearInterval(timer)
       watcher?.close()
+      setWhamStatusNote(undefined)
+      stopLogEmit()
       if (owned) server?.stop(true)
       console.log("[cpa] unloaded")
     }

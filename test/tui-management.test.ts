@@ -14,6 +14,9 @@ function fixture(choices: unknown[], prompts: (string | undefined)[] = [], confi
     importAccount: async (input) => {
       calls.push(input)
     },
+    signInChatGpt: async () => {
+      calls.push({ signIn: true })
+    },
     removeAccount: async (input) => {
       calls.push(input)
     },
@@ -82,6 +85,20 @@ test("terminal health check shows quota and reset data and force rotation is sep
     expect(state.messages[0]).toContain("resets")
     expect(state.messages[0]).not.toContain("private@example.com")
   }
+})
+
+test("terminal sign-in opens ChatGPT and keeps private errors off the toast", async () => {
+  const state = fixture(["signin"])
+  await openTuiManagement(state.context, state.source, state.accounts)
+  expect(state.calls).toEqual([{ signIn: true }])
+  expect(state.messages[0]).toContain("Codex account connected")
+  const failed = fixture(["signin"])
+  failed.source.signInChatGpt = async () => {
+    throw new Error("secret-token")
+  }
+  await openTuiManagement(failed.context, failed.source, failed.accounts)
+  expect(failed.messages[0]).toContain("Could not complete")
+  expect(failed.messages.join()).not.toContain("secret-token")
 })
 
 test("terminal management does not expose private exception messages", async () => {

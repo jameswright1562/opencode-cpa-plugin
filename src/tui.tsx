@@ -8,6 +8,7 @@ import { useCpaData } from "./useCpaData"
 import { formatTuiSummary } from "./tuiSummary"
 import { openTuiSettings } from "./tuiSettings"
 import type { ManagementSource } from "./managementData"
+import type { PluginLogLine } from "./pluginLog"
 
 export default Plugin.define({
   id: "cpa.tui",
@@ -39,6 +40,7 @@ export default Plugin.define({
         (await rpc().getManagement({})) as unknown as Awaited<ReturnType<ManagementSource["getManagement"]>>,
       updateProvider: (input) => rpc().updateProvider(input),
       importAccount: (input) => rpc().importAccount(input),
+      signInChatGpt: () => rpc().signInChatGpt({}),
       removeAccount: (input) => rpc().removeAccount(input),
       checkAccount: async (input) =>
         (await rpc().checkAccount(input)) as unknown as Awaited<ReturnType<ManagementSource["checkAccount"]>>,
@@ -108,7 +110,11 @@ export default Plugin.define({
           group: "CPA",
           palette: true,
           slash: { name: "cpa-settings" },
-          run: () => void openTuiSettings(context, preferenceSource, loader.accounts, management),
+          run: () =>
+            void openTuiSettings(context, preferenceSource, loader.accounts, management, async () => {
+              const result = (await rpc().logs({})) as { lines?: PluginLogLine[] }
+              return result.lines ?? []
+            }),
         },
       ],
     }))

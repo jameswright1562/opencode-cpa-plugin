@@ -1,5 +1,13 @@
 import { refreshAccount, type AccountRecord } from "./accounts"
-import { UPSTREAM_BASE, quotaFromHeaders, upstreamHeaders } from "./codex"
+import {
+  prepareCodexBody,
+  prepareSiwcBody,
+  quotaFromHeaders,
+  RESPONSES_BASE,
+  siwcHeaders,
+  UPSTREAM_BASE,
+  upstreamHeaders,
+} from "./codex"
 import type { Store, UsageEvent } from "./store"
 import { observeStream } from "./usage"
 
@@ -9,8 +17,12 @@ export type ProxyDeps = {
   store: Store
   localToken: string
   upstreamBase?: string
+  responsesBase?: string
   onUsage?: (account: AccountRecord, event: UsageEvent) => void
   onQuota?: (account: AccountRecord) => void
+  log?: {
+    error(message: string, secrets?: readonly string[]): void
+  }
 }
 
 function openAIError(status: number, message: string, code?: string) {
@@ -22,6 +34,7 @@ function openAIError(status: number, message: string, code?: string) {
 
 export function createProxyHandler(deps: ProxyDeps) {
   const upstreamBase = deps.upstreamBase ?? UPSTREAM_BASE
+  const responsesBase = deps.responsesBase ?? RESPONSES_BASE
 
   async function record(account: AccountRecord, partial: Partial<UsageEvent>, status: number, startedAt: number) {
     const event: UsageEvent = {
@@ -84,7 +97,11 @@ export function createProxyHandler(deps: ProxyDeps) {
     if (req.method !== "POST") return openAIError(405, "method not allowed")
 
     const startedAt = Date.now()
-    const sessionID = req.headers.get("session-id") ?? undefined
+    const sessionID =
+      req.headers.get("session-id") ??
+      req.headers.get("x-session-id") ??
+      req.headers.get("x-opencode-session") ??
+      undefined
     let payload: Record<string, any>
     try {
       payload = (await req.clone().json()) as Record<string, any>
@@ -99,16 +116,18 @@ export function createProxyHandler(deps: ProxyDeps) {
       await record(account, { model, stream: payload.stream === true, sessionID }, 404, startedAt)
       return openAIError(404, `model ${model} is not available on account ${account.email}`, "model_not_available")
     }
-    // Codex backend rejects stored responses (verified in Phase 0 spike).
-    payload.store = false
+    // Codex rejects stored responses. Both routes keep one cache key for the whole session.
+    const siwc = account.source === "siwc"
+    payload = siwc ? prepareSiwcBody(payload, sessionID) : prepareCodexBody(payload, sessionID)
+    const cacheID = typeof payload.prompt_cache_key === "string" ? payload.prompt_cache_key : undefined
     const bodyText = JSON.stringify(payload)
     const reasoningEffort = typeof payload.reasoning?.effort === "string" ? payload.reasoning.effort : undefined
     const isStream = payload.stream === true
 
     const forward = async (token: string) =>
-      fetch(`${upstreamBase}${subpath}`, {
+      fetch(`${siwc ? responsesBase : upstreamBase}${subpath}`, {
         method: "POST",
-        headers: upstreamHeaders(account, token, sessionID),
+        headers: siwc ? siwcHeaders(token, cacheID) : upstreamHeaders(account, token, cacheID),
         body: bodyText,
         signal: req.signal,
       })
@@ -123,15 +142,31 @@ export function createProxyHandler(deps: ProxyDeps) {
       return openAIError(401, `CPA account ${account.email} authentication failed`, "authentication_failed")
     }
 
-    let upstream = await forward(token)
-    if (upstream.status === 401) {
-      try {
-        token = await refreshAccount(account, true)
-        upstream = await forward(token)
-      } catch {
-        // fall through with the original 401 response
+    let upstream: Response
+    try {
+      upstream = await forward(token)
+      if (upstream.status === 401) {
+        try {
+          token = await refreshAccount(account, true)
+          upstream = await forward(token)
+        } catch {
+          // fall through with the original 401 response
+        }
       }
+    } catch (err) {
+      deps.log?.error(`Proxy upstream failed for ${account.email} ${subpath}: request failed`, [
+        account.accessToken,
+        account.refreshToken,
+        deps.localToken,
+      ])
+      throw err
     }
+    if (upstream.status >= 400)
+      deps.log?.error(`Proxy upstream failed for ${account.email} ${subpath}: HTTP ${upstream.status}`, [
+        account.accessToken,
+        account.refreshToken,
+        deps.localToken,
+      ])
 
     const quota = quotaFromHeaders(upstream.headers)
     if (quota) {
@@ -141,8 +176,12 @@ export function createProxyHandler(deps: ProxyDeps) {
 
     if (upstream.body && isStream) {
       const { stream, done } = observeStream(upstream.body, upstream.status, startedAt)
-      void done.then((obs) =>
-        record(
+      void done.then(async (obs) => {
+        if (obs.quota) {
+          await deps.store.saveQuota(account.id, undefined, obs.quota).catch(() => undefined)
+          deps.onQuota?.(account)
+        }
+        await record(
           account,
           {
             model,
@@ -161,8 +200,8 @@ export function createProxyHandler(deps: ProxyDeps) {
           },
           upstream.status,
           startedAt,
-        ),
-      )
+        )
+      })
       return new Response(stream, {
         status: upstream.status,
         headers: { "content-type": upstream.headers.get("content-type") ?? "text/event-stream" },
