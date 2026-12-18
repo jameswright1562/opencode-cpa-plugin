@@ -39,17 +39,17 @@ test("all-account report joins token usage, quota/reset readings, and usable pro
     now,
   })
   expect(report.accounts).toHaveLength(2)
-  expect(report.accounts[0].usage).toMatchObject({ requests: 3, failedRequests: 1, totalTokens: 30 })
-  expect(report.accounts[0].quota.snapshots[0]).toMatchObject({ ageSeconds: 10, stale: false })
-  expect(report.accounts[0].quota.snapshots[0].windows[0]).toMatchObject({
+  expect(report.accounts[0]?.usage).toMatchObject({ requests: 3, failedRequests: 1, totalTokens: 30 })
+  expect(report.accounts[0]?.quota.snapshots[0]).toMatchObject({ ageSeconds: 10, stale: false })
+  expect(report.accounts[0]?.quota.snapshots[0]?.windows[0]).toMatchObject({
     usedPercent: 70,
     remainingPercent: 30,
     resetsAt: new Date(now + 3_600_000).toISOString(),
     resetDue: false,
   })
   expect(report.recommendation).toMatchObject({ accountID: "b", modelID: "cpa-custom/gpt-test" })
-  expect(report.accounts[1].usage.totalTokens).toBe(0)
-  expect(report.accounts[1].usage.estimatedCostUsd).toBeNull()
+  expect(report.accounts[1]?.usage.totalTokens).toBe(0)
+  expect(report.accounts[1]?.usage.estimatedCostUsd).toBeNull()
   const output = JSON.stringify(report)
   expect(output).not.toContain("SECRET")
   expect(output).not.toContain("REFRESH")
@@ -105,12 +105,12 @@ test("relevant model-specific quotas constrain account-wide quotas and unrelated
     input: { model: "gpt-test" },
     now,
   })
-  expect(filtered.accounts[0].quota.minimumRemainingPercent).toBe(10)
+  expect(filtered.accounts[0]?.quota.minimumRemainingPercent).toBe(10)
   expect(filtered.recommendation?.accountID).toBe("b")
-  expect(filtered.accounts[0].quota.snapshots).toHaveLength(2)
+  expect(filtered.accounts[0]?.quota.snapshots).toHaveLength(2)
   const unfiltered = await createAccountUsageReport({ accounts: [account("a")], store: store(quotas), now })
-  expect(unfiltered.accounts[0].quota.snapshots).toHaveLength(1)
-  expect(unfiltered.accounts[0].quota.minimumRemainingPercent).toBe(80)
+  expect(unfiltered.accounts[0]?.quota.snapshots).toHaveLength(1)
+  expect(unfiltered.accounts[0]?.quota.minimumRemainingPercent).toBe(80)
   expect(unfiltered.recommendation?.modelID).toBeNull()
 })
 
@@ -128,9 +128,9 @@ test("live refresh completes before reading, and failed refreshes do not recomme
     },
     now,
   })
-  expect(report.accounts[0].quota.refreshStatus).toBe("updated")
-  expect(report.accounts[1].quota.refreshStatus).toBe("failed")
-  expect(report.accounts[1].reasons).toContain("quota_refresh_failed")
+  expect(report.accounts[0]?.quota.refreshStatus).toBe("updated")
+  expect(report.accounts[1]?.quota.refreshStatus).toBe("failed")
+  expect(report.accounts[1]?.reasons).toContain("quota_refresh_failed")
   expect(report.recommendation?.accountID).toBe("a")
   const failure = await createAccountUsageReport({
     accounts: [account("a")],
@@ -159,7 +159,7 @@ test("refresh can be disabled and tie-breaking is stable regardless of account o
   expect(calls).toBe(0)
   expect(report.recommendation?.accountID).toBe("a")
   expect(report.usagePeriod.from).toBe(new Date(now - 30 * 86_400_000).toISOString())
-  expect(report.accounts[0].quota.refreshStatus).toBe("not_requested")
+  expect(report.accounts[0]?.quota.refreshStatus).toBe("not_requested")
 })
 
 test("malformed quota data remains unknown and input periods are bounded", async () => {
@@ -169,8 +169,8 @@ test("malformed quota data remains unknown and input periods are bounded", async
     now,
   })
   expect(report.recommendation).toBeNull()
-  expect(report.accounts[0].quota.snapshots[0].observedAt).toBeNull()
-  expect(report.accounts[1].quota.snapshots[0].windows[0].remainingPercent).toBeNull()
+  expect(report.accounts[0]?.quota.snapshots[0]?.observedAt).toBeNull()
+  expect(report.accounts[1]?.quota.snapshots[0]?.windows[0]?.remainingPercent).toBeNull()
   await Promise.all(
     [0, 366, 1.5, NaN].map((days) =>
       expect(createAccountUsageReport({ accounts: [], store: store([]), input: { days }, now })).rejects.toThrow(
@@ -190,8 +190,8 @@ test("an omitted refresh result cannot turn cached data into a successful on-dem
     refreshQuotas: async () => [],
     now,
   })
-  expect(report.accounts[0].quota.refreshStatus).toBe("not_refreshed")
-  expect(report.accounts[0].reasons).toEqual(["quota_not_refreshed"])
+  expect(report.accounts[0]?.quota.refreshStatus).toBe("not_refreshed")
+  expect(report.accounts[0]?.reasons).toEqual(["quota_not_refreshed"])
   expect(report.recommendation).toBeNull()
 })
 
@@ -208,7 +208,7 @@ test("invalid reset timestamps do not crash a report, and usage breaks equal-hea
     input: { refresh: false },
     now,
   })
-  expect(report.accounts[0].quota.snapshots[0].windows[0].resetsAt).toBeNull()
-  expect(report.accounts[0].usage.estimatedCostUsd).toBe(0.3)
+  expect(report.accounts[0]?.quota.snapshots[0]?.windows[0]?.resetsAt).toBeNull()
+  expect(report.accounts[0]?.usage.estimatedCostUsd).toBe(0.3)
   expect(report.recommendation?.accountID).toBe("b")
 })

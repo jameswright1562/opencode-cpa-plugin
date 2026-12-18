@@ -31,9 +31,22 @@ Point your global OpenCode plugin entry at the absolute checkout path:
 
 Replace both paths. Do not keep the checkout and npm package installed as two
 entries for the same plugin. Restart OpenCode when switching sources or loading
-an updated server and GUI bundle.
+an updated server. Desktop 2.6 can reload the GUI from Settings → Extensions → Plugins.
 
-## Browser preview
+## VS Code
+
+Open `opencode-cpa-plugin.code-workspace` from the plugin checkout. Each runtime
+has a discoverable `tsconfig.json` with its own JSX and global types.
+
+- The root config covers the server, terminal, scripts, and tests.
+- `src/desktop/tsconfig.json` includes OpenCode’s native desktop API types.
+- `src/gui/tsconfig.json` and `preview/tsconfig.json` use SolidJS and browser types.
+- `stories/tsconfig.json` covers the browser adapter and Storybook stories.
+
+`bun run typecheck` checks every project. The workspace uses the installed
+TypeScript SDK for editor diagnostics.
+
+## SolidJS browser preview
 
 ```sh
 bun run dev:preview
@@ -42,9 +55,9 @@ bun run dev:preview
 Open the URL printed by Vite, normally `http://127.0.0.1:5173`. No running
 OpenCode server or account credentials are needed.
 
-- **Dashboard:** `?component=dashboard` renders the real dashboard in a
+- **Dashboard:** `?component=dashboard` renders the dashboard prototype in a
   fixed-height panel. Scroll inside it, or focus it and use Page Down.
-- **Settings:** `?component=settings` renders the actual settings controls.
+- **Settings:** `?component=settings` renders the prototype settings controls.
 - **Terminal summary:** `?component=tui` renders the shared text formatter,
   not an emulation of the native terminal renderer.
 
@@ -65,23 +78,21 @@ file. Changing scenarios or reloading resets those demo management operations.
 ```sh
 bun run check
 bun test
-bun run dev:gui
 bun run build:preview
 bun run package:check
 ```
 
-- **`check`** runs formatting, lint, both TypeScript configurations, and the GUI build.
+- **`check`** runs formatting, lint, all TypeScript projects, and the GUI build.
 - **`test`** covers proxy behaviour, usage storage, data loading, preferences,
   native terminal settings/rendering, and release guards.
-- **`dev:gui`** watches the desktop GUI bundle. Reload the host to load changes
-  when needed.
 - **`build:preview`** builds the playground into `dist/preview`.
 - **`package:check`** checks the npm file list after the GUI is built. Public
   entry points must exist; preview and test files must not be shipped.
 
-The [preview Vite configuration](../vite.preview.config.ts) is independent of
-the [desktop bundler](../vite.config.ts). Check the actual OpenCode integration
-as well as the browser preview.
+For the native desktop UI, `bun run build:gui` stages `plugin.toml` and
+`init.js` under `dist/gui`. Reload the plugin in OpenCode Desktop 2.6 after
+building. Run `bun run storybook` for browser stories of the same desktop
+views, and `bunx storybook tools test run` to exercise them.
 
 ## Code layout
 
@@ -103,14 +114,15 @@ as well as the browser preview.
   and serialized writes.
 - [src/usePreferences.ts](../src/usePreferences.ts) and
   [src/useCpaData.ts](../src/useCpaData.ts): shared reactive client state.
-- [src/gui/](../src/gui/): desktop registration, pages, controls, and scoped styles.
+- [src/desktop/](../src/desktop/): native desktop contributions, views, and RPC client.
+- [src/gui/](../src/gui/): SolidJS dashboard and settings used by the browser preview.
 - [src/tui.tsx](../src/tui.tsx), [src/tuiSettings.ts](../src/tuiSettings.ts), and
   [src/tuiSummary.ts](../src/tuiSummary.ts): native terminal integration and text output.
 - [preview/](../preview/): mock data, browser-only persistence, and playground.
 - [scripts/](../scripts/): release version and archive checks.
 
-GUI styles are included in the published bundle. Keep preference rules in shared
-modules rather than duplicating them across desktop and terminal views.
+The native views use OpenCode’s theme and controls. Desktop and terminal share
+the same preference rules and RPC contract.
 
 ## Documentation screenshots
 
@@ -122,4 +134,5 @@ include real account details or credentials.
 ## Publishing
 
 See the [release guide](./RELEASING.md). The npm package includes source entry
-points and the compiled GUI, not the playground or development tools.
+points and the desktop manifest and JavaScript. The playground and development
+tools stay in the checkout.

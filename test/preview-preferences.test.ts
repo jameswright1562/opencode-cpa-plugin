@@ -22,7 +22,7 @@ function storageEvent(key: string | null) {
 test("preview defaults are isolated from the shared default object", async () => {
   const source = createPreviewPreferencesSource(environment())
   const preferences = parsePreferences(await source.get())
-  preferences.accounts.demo = { displayName: "Test" }
+  Object.assign(preferences.accounts, { demo: { displayName: "Test" } })
   expect(parsePreferences(await source.get()).accounts).toEqual({})
   expect(DEFAULT_PREFERENCES.accounts).toEqual({})
 })

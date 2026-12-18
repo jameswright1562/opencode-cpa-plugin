@@ -1,4 +1,6 @@
+import type { Types } from "effect"
 import { randomUUID } from "node:crypto"
+import type { CpaRpcOutput } from "./rpc"
 
 /** Structural subset of the server part's ctx.storage (Promise API). */
 export interface StorageLike {
@@ -12,47 +14,11 @@ export interface StorageLike {
   }): Promise<{ entries: readonly { key: string; value: unknown }[]; next?: string }>
 }
 
-export type Price = { inputPer1M: number; outputPer1M: number; cacheReadPer1M: number }
-
-export type UsageEvent = {
-  ts: number
-  accountID: string
-  email?: string
-  model: string
-  responseModel?: string
-  reasoningEffort?: string
-  inputTokens?: number
-  outputTokens?: number
-  reasoningTokens?: number
-  cachedTokens?: number
-  totalTokens?: number
-  latencyMs?: number
-  ttftMs?: number
-  statusCode?: number
-  failed: boolean
-  stream: boolean
-  sessionID?: string
-  costUsd?: number
-  costAvailable?: boolean
-}
-
-export type Rollup = {
-  requests: number
-  failed: number
-  inputTokens: number
-  outputTokens: number
-  reasoningTokens: number
-  cachedTokens: number
-  totalTokens: number
-  latencyMsSum: number
-  ttftMsSum: number
-  ttftCount: number
-  costUsd: number
-  costKnown: number
-}
-
-export type QuotaWindow = { name: string; usedPercent?: number; resetsAt?: number }
-export type QuotaSnapshot = { ts: number; windows: QuotaWindow[]; planType?: string }
+export type Price = Omit<CpaRpcOutput<"setPrice">, "model">
+export type UsageEvent = CpaRpcOutput<"requestEvents">["events"][number]
+export type Rollup = Types.Mutable<CpaRpcOutput<"overview">["total"]>
+export type QuotaSnapshot = Omit<CpaRpcOutput<"quota">["snapshots"][number], "key">
+export type QuotaWindow = QuotaSnapshot["windows"][number]
 
 const emptyRollup = (): Rollup => ({
   requests: 0,
@@ -69,6 +35,21 @@ const emptyRollup = (): Rollup => ({
   costKnown: 0,
 })
 
+const tsKey = (ts: number) => String(ts).padStart(13, "0")
+
+function priceEvent(event: UsageEvent, price: Price | undefined): UsageEvent {
+  if (!price || event.inputTokens === undefined || event.outputTokens === undefined) {
+    return { ...event, costUsd: undefined, costAvailable: false }
+  }
+  const cached = event.cachedTokens ?? 0
+  const costUsd =
+    ((event.inputTokens - cached) * price.inputPer1M +
+      cached * price.cacheReadPer1M +
+      event.outputTokens * price.outputPer1M) /
+    1_000_000
+  return { ...event, costUsd, costAvailable: true }
+}
+
 export function createStore(storage: StorageLike, opts: { timeZone?: string } = {}) {
   const timeZone = opts.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const dayFmt = new Intl.DateTimeFormat("en-CA", {
@@ -80,17 +61,18 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
   let queue: Promise<unknown> = Promise.resolve()
 
   const dayKey = (ts: number) => dayFmt.format(new Date(ts))
-  const tsKey = (ts: number) => String(ts).padStart(13, "0")
 
   async function scanAll(prefix: string) {
     const entries: { key: string; value: unknown }[] = []
     let after: string | undefined
+    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
     for (;;) {
       const page = await storage.scan({ prefix, after, limit: 1000 })
       entries.push(...page.entries)
       if (!page.next) return entries
       after = page.next
     }
+    /* oxlint-enable no-await-in-loop */
   }
 
   async function getPrice(model: string): Promise<Price | undefined> {
@@ -99,19 +81,6 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
 
   async function setPrice(model: string, price: Price) {
     await storage.set(`price/${model}`, price)
-  }
-
-  function priceEvent(event: UsageEvent, price: Price | undefined): UsageEvent {
-    if (!price || event.inputTokens === undefined || event.outputTokens === undefined) {
-      return { ...event, costUsd: undefined, costAvailable: false }
-    }
-    const cached = event.cachedTokens ?? 0
-    const costUsd =
-      ((event.inputTokens - cached) * price.inputPer1M +
-        cached * price.cacheReadPer1M +
-        event.outputTokens * price.outputPer1M) /
-      1_000_000
-    return { ...event, costUsd, costAvailable: true }
   }
 
   async function insertEvent(event: UsageEvent): Promise<UsageEvent> {
@@ -179,7 +148,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
           efforts: value.efforts ?? [],
         }
       })
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .toSorted((a, b) => a.id.localeCompare(b.id))
   }
 
   async function saveQuota(accountID: string, model: string | undefined, snap: QuotaSnapshot) {
@@ -190,7 +159,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
 
   async function latestQuota(accountID?: string) {
     const rows = await scanAll(accountID ? `quota/latest/${accountID}/` : "quota/latest/")
-    return rows.map((row) => ({ key: row.key, ...(row.value as QuotaSnapshot) }))
+    return rows.map((row) => Object.assign({ key: row.key }, row.value as QuotaSnapshot))
   }
 
   async function aggRows(fromDay: string, toDay: string) {
@@ -198,12 +167,14 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     return rows
       .map((row) => {
         const parts = row.key.split("/")
-        return {
-          day: parts[1] ?? "",
-          accountID: parts[2] ?? "",
-          model: parts.slice(3).join("/"),
-          ...(row.value as Rollup),
-        }
+        return Object.assign(
+          {
+            day: parts[1] ?? "",
+            accountID: parts[2] ?? "",
+            model: parts.slice(3).join("/"),
+          },
+          row.value as Rollup,
+        )
       })
       .filter((row) => row.day >= fromDay && row.day <= toDay)
   }
@@ -243,11 +214,10 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     for (const row of rows) byModel.set(row.model, [...(byModel.get(row.model) ?? []), row])
     return {
       total: sumRollups(rows),
-      byModel: [...byModel.entries()].map(([model, list]) => ({ model, ...sumRollups(list) })),
-      byDay: [...new Set(rows.map((r) => r.day))].sort().map((day) => ({
-        day,
-        ...sumRollups(rows.filter((r) => r.day === day)),
-      })),
+      byModel: [...byModel.entries()].map(([model, list]) => Object.assign({ model }, sumRollups(list))),
+      byDay: [...new Set(rows.map((r) => r.day))]
+        .toSorted()
+        .map((day) => Object.assign({ day }, sumRollups(rows.filter((row) => row.day === day)))),
     }
   }
 
@@ -255,7 +225,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     const rows = await aggRows(dayKey(from), dayKey(to))
     const grouped = new Map<string, Rollup[]>()
     for (const row of rows) grouped.set(row.accountID, [...(grouped.get(row.accountID) ?? []), row])
-    return [...grouped.entries()].map(([accountID, list]) => ({ accountID, ...sumRollups(list) }))
+    return [...grouped.entries()].map(([accountID, list]) => Object.assign({ accountID }, sumRollups(list)))
   }
 
   async function latestEvents(input: {
@@ -270,6 +240,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     const matched: UsageEvent[] = []
     let scanned = 0
     let after = `ev/${tsKey(input.from)}`
+    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
     for (;;) {
       const page = await storage.scan({ prefix: "ev/", after, limit: 1000 })
       for (const entry of page.entries) {
@@ -285,7 +256,8 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       after = page.next
       if (scanned > 20_000) break
     }
-    return { events: matched.slice(-limit).reverse(), scanned }
+    /* oxlint-enable no-await-in-loop */
+    return { events: matched.slice(-limit).toReversed(), scanned }
   }
 
   async function quotaHistory(accountID?: string, model?: string, limit = 100) {
@@ -294,11 +266,12 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       .filter((row) => !row.key.startsWith("quota/latest/"))
       .filter((row) => !model || row.key.split("/")[2] === model)
       .slice(-limit)
-      .map((row) => ({ key: row.key, ...(row.value as QuotaSnapshot) }))
+      .map((row) => Object.assign({ key: row.key }, row.value as QuotaSnapshot))
   }
 
   async function rebuildRollups() {
     const events = await scanAll("ev/")
+    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
     for (const row of await scanAll("agg/")) await storage.remove(row.key)
     for (const row of events) {
       const event = row.value as UsageEvent
@@ -322,12 +295,14 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       }
       await storage.set(key, rollup)
     }
+    /* oxlint-enable no-await-in-loop */
     return { events: events.length }
   }
 
   async function pruneEvents(beforeTs: number) {
     const cutoff = `ev/${tsKey(beforeTs)}/`
     let removed = 0
+    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
     for (;;) {
       const page = await storage.scan({ prefix: "ev/", limit: 1000 })
       const stale = page.entries.filter((entry) => entry.key < cutoff)
@@ -338,6 +313,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       }
       if (!page.next) return removed
     }
+    /* oxlint-enable no-await-in-loop */
   }
 
   return {

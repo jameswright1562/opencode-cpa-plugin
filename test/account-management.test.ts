@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -40,6 +41,7 @@ const auth = (id = "one", email = "same@example.test") => ({
 test("removal deletes only local credentials and survives source reload and restart", async () => {
   const fixture = await createFixtureWithSource()
   const [account] = await fixture.manager.load()
+  assert(account)
   expect(account.filePath.startsWith(fixture.copyDir)).toBe(true)
   expect(await fixture.manager.removeAccount({ accountID: account.id })).toEqual([])
   expect(await readdir(fixture.copyDir)).toEqual([])
@@ -65,8 +67,8 @@ test("imports work without a source directory and reject malformed or duplicate 
   const path = join(value.root, "auth.json")
   await writeFile(path, JSON.stringify({ tokens: auth() }))
   await value.manager.load()
-  expect((await value.manager.importAccount({ filePath: path }))[0].source).toBe("codex-cli")
-  expect((await createAccountManager(value).load())[0].id).toBe("one")
+  expect((await value.manager.importAccount({ filePath: path }))[0]?.source).toBe("codex-cli")
+  expect((await createAccountManager(value).load())[0]?.id).toBe("one")
   await expect(value.manager.importAccount({ filePath: path })).rejects.toThrow("already connected")
   await expect(value.manager.importAccount({ filePath: "relative.json" })).rejects.toThrow("absolute")
   await writeFile(path, JSON.stringify({ access_token: "very-secret", email: 123 }))
@@ -78,6 +80,7 @@ test("imports work without a source directory and reject malformed or duplicate 
 test("provider updates persist, preserve live account objects and reject invalid settings", async () => {
   const value = await createFixtureWithSource()
   const [account] = await value.manager.load()
+  assert(account)
   await Promise.all([
     value.manager.updateProvider({ accountID: "one", name: " Work " }),
     value.manager.updateProvider({ accountID: "one", enabled: false, models: ["gpt-6.1-sol", "gpt-6.1-sol"] }),
@@ -107,7 +110,7 @@ test("provider slugs stay stable after colliding accounts are removed and the pl
   expect(new Set(accounts.map((entry) => entry.slug)).size).toBe(2)
   const second = accounts.find((entry) => entry.id === "two")!
   await value.manager.removeAccount({ accountID: "one" })
-  expect((await createAccountManager(value).load())[0].slug).toBe(second.slug)
+  expect((await createAccountManager(value).load())[0]?.slug).toBe(second.slug)
 })
 
 test("source and copy directory equality cannot allow source deletion", async () => {
@@ -120,11 +123,15 @@ test("source and copy directory equality cannot allow source deletion", async ()
 test("removal during a token refresh cannot recreate the deleted credential copy", async () => {
   const value = await createFixtureWithSource()
   const [account] = await value.manager.load()
+  assert(account)
   let respond!: (response: Response) => void
-  globalThis.fetch = (() =>
-    new Promise<Response>((resolve) => {
-      respond = resolve
-    })) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(
+    () =>
+      new Promise<Response>((resolve) => {
+        respond = resolve
+      }),
+    { preconnect: originalFetch.preconnect },
+  )
   const refresh = refreshAccount(account, true)
   const removal = value.manager.removeAccount({ accountID: account.id })
   // Storage commits on a microtask before awaiting the active token refresh.
@@ -142,14 +149,17 @@ test("removal during a token refresh cannot recreate the deleted credential copy
 
 test("on-demand check saves live quota/reset windows without returning credentials", async () => {
   const account = parseAccountFile("unused", auth())
-  globalThis.fetch = (async () =>
-    Response.json({
-      plan_type: "plus",
-      rate_limit: {
-        primary_window: { used_percent: 37, reset_at: 1_900_000_000 },
-        secondary_window: { used_percent: 18, reset_at: 1_900_100_000 },
-      },
-    })) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(
+    async () =>
+      Response.json({
+        plan_type: "plus",
+        rate_limit: {
+          primary_window: { used_percent: 37, reset_at: 1_900_000_000 },
+          secondary_window: { used_percent: 18, reset_at: 1_900_100_000 },
+        },
+      }),
+    { preconnect: originalFetch.preconnect },
+  )
   let saved: QuotaSnapshot | undefined
   const result = await checkAccountHealth(account, {
     saveQuota: async (_id, _model, snapshot) => {
@@ -166,7 +176,9 @@ test("on-demand check saves live quota/reset windows without returning credentia
 
 test("rejected live checks never claim valid credentials or return upstream secrets", async () => {
   const account = parseAccountFile("unused", auth())
-  globalThis.fetch = (async () => new Response("private-access", { status: 401 })) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(async () => new Response("private-access", { status: 401 }), {
+    preconnect: originalFetch.preconnect,
+  })
   let writes = 0
   const result = await checkAccountHealth(account, {
     saveQuota: async () => {
@@ -183,8 +195,9 @@ test("source disabled markers are respected on first load", async () => {
   const value = await createFixture()
   await writeFile(join(value.sourceDir, "disabled.json"), JSON.stringify({ ...auth(), disabled: true }))
   const [account] = await value.manager.load()
+  assert(account)
   expect(account.disabled).toBe("Disabled in account file")
-  expect((await loadAccountsDir(value.copyDir))[0].disabled).toBe("Disabled in account file")
+  expect((await loadAccountsDir(value.copyDir))[0]?.disabled).toBe("Disabled in account file")
 })
 
 test("unsafe account IDs in automatic source scanning cannot poison provider maps", async () => {
@@ -204,6 +217,7 @@ test("migration reuses existing rotated copies rather than stale source credenti
   const legacyCopy = join(value.copyDir, "account.json")
   await writeFile(legacyCopy, JSON.stringify({ ...auth(), access_token: "rotated-existing-token" }))
   const [account] = await value.manager.load()
+  assert(account)
   expect(account.filePath).toBe(legacyCopy)
   expect(account.accessToken).toBe("rotated-existing-token")
   expect(await readdir(value.copyDir)).toEqual(["account.json"])
@@ -213,6 +227,7 @@ test("migration reuses existing rotated copies rather than stale source credenti
 test("existing live records adopt newer credentials rotated by another host", async () => {
   const value = await createFixtureWithSource()
   const [account] = await value.manager.load()
+  assert(account)
   account.models = ["gpt-6.1-sol"]
   await writeFile(
     account.filePath,
@@ -224,6 +239,7 @@ test("existing live records adopt newer credentials rotated by another host", as
     }),
   )
   const [same] = await value.manager.load()
+  assert(same)
   expect(same).toBe(account)
   expect(same.accessToken).toBe("host-rotated-access")
   expect(same.refreshToken).toBe("host-rotated-refresh")
@@ -241,8 +257,10 @@ test("existing live records adopt newer credentials rotated by another host", as
 })
 
 test("successful live checks recover transient authentication failures but preserve intentional disables", async () => {
-  globalThis.fetch = (async () =>
-    Response.json({ rate_limit: { primary_window: { used_percent: 25 } } })) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(
+    async () => Response.json({ rate_limit: { primary_window: { used_percent: 25 } } }),
+    { preconnect: originalFetch.preconnect },
+  )
   const transient = parseAccountFile("unused", auth())
   transient.disabled = "token refresh failed (401)"
   transient.disabledByAuth = true
@@ -298,9 +316,12 @@ test("chatgpt plan sign-in saves a local account and skips the codex quota endpo
   expect(again.created).toBe(false)
   expect(again.accounts).toHaveLength(1)
   expect(again.accounts[0]?.accessToken).toBe("plan-access-2")
-  globalThis.fetch = (async () => {
-    throw new Error("codex quota should not be called")
-  }) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(
+    async () => {
+      throw new Error("codex quota should not be called")
+    },
+    { preconnect: originalFetch.preconnect },
+  )
   const health = await checkAccountHealth(again.accounts[0]!, { saveQuota: async () => {} })
   expect(health.credentials).toBe("valid")
   expect(health.quota).toBe("unavailable")

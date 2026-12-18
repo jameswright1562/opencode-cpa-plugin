@@ -47,6 +47,8 @@ test("plan-usage requests drop rejected fields and move system text", () => {
     prepareSiwcBody({
       model: "gpt-6.1-sol",
       temperature: 0,
+      opencodeCompaction: { enabled: true },
+      opencodeHostAgent: "build",
       previous_response_id: "resp_old",
       store: true,
       stream: false,
@@ -172,14 +174,13 @@ test("codex browser sign-in uses the Codex client and stores a Codex account", a
 })
 
 test("a cancelled or mismatched callback does not exchange a code", async () => {
-  const fetchImpl = async () => {
-    throw new Error("token endpoint should not be called")
-  }
   await expect(
     runChatGptSignIn({
       hostId: HOST,
       timeoutMs: 2_000,
-      fetch: fetchImpl,
+      fetch: async () => {
+        throw new Error("token endpoint should not be called")
+      },
       open: async (url) => {
         const authorize = new URL(url)
         const redirect = authorize.searchParams.get("redirect_uri")!
@@ -196,7 +197,9 @@ test("a cancelled or mismatched callback does not exchange a code", async () => 
     runChatGptSignIn({
       hostId: HOST,
       timeoutMs: 2_000,
-      fetch: fetchImpl,
+      fetch: async () => {
+        throw new Error("token endpoint should not be called")
+      },
       open: async (url) => {
         const redirect = new URL(url).searchParams.get("redirect_uri")!
         await fetch(`${redirect}?${new URLSearchParams({ code: "x", state: "wrong" })}`)

@@ -92,12 +92,7 @@ export async function runChatGptSignIn(options: SignInOptions): Promise<Record<s
   const state = randomBytes(32).toString("base64url")
   const nonce = randomBytes(32).toString("base64url")
   let settled = false
-  let finish: (params: URLSearchParams) => void = () => undefined
-  let fail: (error: Error) => void = () => undefined
-  const callback = new Promise<URLSearchParams>((resolve, reject) => {
-    finish = resolve
-    fail = reject
-  })
+  const { promise: callback, resolve: finish, reject: fail } = Promise.withResolvers<URLSearchParams>()
   void callback.catch(() => undefined)
   const settle = (error?: Error, params?: URLSearchParams) => {
     if (settled) return
@@ -204,12 +199,7 @@ export async function runCodexOAuthSignIn(options: CodexSignInOptions = {}): Pro
   const state = randomBytes(32).toString("base64url")
   const fixedPort = options.port === undefined
   let settled = false
-  let finish: (params: URLSearchParams) => void = () => undefined
-  let fail: (error: Error) => void = () => undefined
-  const callback = new Promise<URLSearchParams>((resolve, reject) => {
-    finish = resolve
-    fail = reject
-  })
+  const { promise: callback, resolve: finish, reject: fail } = Promise.withResolvers<URLSearchParams>()
   void callback.catch(() => undefined)
   const settle = (error?: Error, params?: URLSearchParams) => {
     if (settled) return
@@ -442,12 +432,7 @@ async function exchangeCode(input: {
   }
 }
 
-async function exchangeCodexCode(input: {
-  fetchImpl: FetchLike
-  code: string
-  redirectUri: string
-  verifier: string
-}) {
+async function exchangeCodexCode(input: { fetchImpl: FetchLike; code: string; redirectUri: string; verifier: string }) {
   const res = await input.fetchImpl(LEGACY_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },

@@ -17,9 +17,7 @@ export function AccountCard(props: {
   controls?: JSX.Element
 }) {
   const windows = () =>
-    (props.quota?.windows ?? []).filter(
-      (window) => window.usedPercent !== undefined || window.resetsAt !== undefined,
-    )
+    (props.quota?.windows ?? []).filter((window) => window.usedPercent !== undefined || window.resetsAt !== undefined)
   const exhausted = () => windows().some((window) => quotaPercent(window.usedPercent) === 100)
   const name = () => accountDisplayName(props.account, props.preferences)
   const state = () => (props.account.disabled ? "Disabled" : exhausted() ? "Limit reached" : "Active")
@@ -57,8 +55,7 @@ export function AccountCard(props: {
           when={windows().length}
           fallback={
             <p class="cpa-muted">
-              5-hour and weekly limits are not reported for this sign-in. Request token totals are in the summary
-              above.
+              5-hour and weekly limits are not reported for this sign-in. Request token totals are in the summary above.
             </p>
           }
         >

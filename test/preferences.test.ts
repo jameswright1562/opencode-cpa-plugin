@@ -12,7 +12,7 @@ test("preference patches preserve unrelated values and deep-merge account overri
   const next = mergePreferences(initial, { accounts: { one: { hiddenFromDashboard: true } } })
   expect(next.accounts.one).toEqual({ displayName: "Personal", hiddenFromDashboard: true })
   expect(next.compact).toBe(true)
-  expect(initial.accounts.one.hiddenFromDashboard).toBeUndefined()
+  expect(initial.accounts.one?.hiddenFromDashboard).toBeUndefined()
   expect(DEFAULT_PREFERENCES.accounts).toEqual({})
 })
 
@@ -61,7 +61,7 @@ test("old stored preferences receive new defaults and returned defaults are isol
   expect(await store.get()).toMatchObject({ quotaDisplay: "remaining", hideEmails: false, modelList: "collapsed" })
   saved = { warningPercent: 99, criticalPercent: 90 }
   const first = await store.get()
-  first.accounts.one = { displayName: "mutation" }
+  Object.assign(first.accounts, { one: { displayName: "mutation" } })
   expect((await store.get()).accounts).toEqual({})
 })
 

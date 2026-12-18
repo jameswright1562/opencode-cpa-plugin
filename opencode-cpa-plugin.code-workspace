@@ -9,5 +9,6 @@
   },
   "settings": {
     "js/ts.tsdk.path": "node_modules/@typescript/native-preview",
+    "typescript.tsdk": "node_modules/typescript/lib",
   },
 }

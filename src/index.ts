@@ -13,18 +13,32 @@ import {
 } from "./accountUsage"
 import { discoverModels, fetchWhamUsage, setWhamStatusNote, type DiscoveredModel } from "./codex"
 import { createProxyHandler } from "./proxy"
+import { createCpaServer } from "./cpaServer"
 import { createPluginLog, logQuotaCheck } from "./pluginLog"
-import { Cpa } from "./rpc"
+import { Cpa, type CpaRpcEvent } from "./rpc"
 import { createStore, type Store } from "./store"
 import { runCodexOAuthSignIn } from "./signIn"
 import { createPreferenceStore } from "./preferenceStore"
-import type { CpaPreferences } from "./preferences"
+import { dropUndefined } from "./json"
 
 const FALLBACK_MODELS: DiscoveredModel[] = [
   { id: "gpt-6.1-sol", contextWindow: 500_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   { id: "gpt-6.1-terra", contextWindow: 500_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
   { id: "gpt-6.1-luna", contextWindow: 272_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
 ]
+
+/** Wrap every RPC handler so its result is strict JSON (see `dropUndefined`). */
+function sanitizeRpc<H extends { readonly [name: string]: (...args: never[]) => Promise<unknown> }>(handlers: H): H {
+  const wrapped = Object.fromEntries(
+    Object.entries(handlers).map(([name, handler]) => [
+      name,
+      async (...args: never[]) => dropUndefined(await handler(...args)),
+    ]),
+  )
+  return wrapped as H
+}
+
+const daysAgo = (days: number) => Date.now() - days * 86_400_000
 
 const NON_RETRYABLE = ["subscription_sharing_usage_limit_exceeded", "usage_limit_reached", "rate_limit_reached"]
 
@@ -34,7 +48,7 @@ function slugProviderID(slug: string) {
 
 /** Catalog limits override the Codex backend's understated context_window (272k). */
 function catalogLimit(model: DiscoveredModel) {
-  if (/^gpt-6/.test(model.id)) return { context: 1_050_000, input: 922_000, output: 128_000 }
+  if (model.id.startsWith("gpt-6")) return { context: 1_050_000, input: 922_000, output: 128_000 }
   const context = model.contextWindow ?? 272_000
   return { context, input: context, output: 32_000 }
 }
@@ -51,9 +65,6 @@ function toModelInfo(providerID: Provider.ID, model: DiscoveredModel): Model.Inf
     cost: [],
   }
 }
-
-/** RPC outputs are JSON-encoded by the runtime; undefined fields are not JSON values. */
-const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 type RangeInput = { days?: number }
 type AccountInput = { accountID?: string }
@@ -93,10 +104,8 @@ export default Plugin.define({
       if (status >= 400) pluginLog.error(message)
       else pluginLog.info(message)
     })
-    let emitEvent: (
-      name: "usage.updated" | "account.updated" | "preferences.updated" | "log.added",
-      data: object,
-    ) => Promise<void> = async () => undefined
+    let registeredEvents: { emit(...event: CpaRpcEvent): Promise<void> } | undefined
+    const emitEvent = (...event: CpaRpcEvent) => registeredEvents?.emit(...event)
     const stopLogEmit = pluginLog.subscribe((line) => {
       void emitEvent("log.added", line)
     })
@@ -113,35 +122,34 @@ export default Plugin.define({
       log: pluginLog,
     })
 
-    let server: ReturnType<typeof Bun.serve> | undefined
-    let owned = false
-    try {
-      server = Bun.serve({ port, hostname: "127.0.0.1", fetch: handler })
-      owned = true
-    } catch {
-      const health = await fetch(`http://127.0.0.1:${port}/health`, {
-        headers: { authorization: `Bearer ${localToken}` },
-      }).catch(() => undefined)
-      const data = (await health?.json().catch(() => undefined)) as
-        | { plugin?: string; authenticated?: boolean }
-        | undefined
-      if (data?.plugin !== "cpa" || !data.authenticated) {
-        throw new Error(
-          `[cpa] port ${port} is used by another process or CPA configuration; restart OpenCode or set a different plugin port`,
-        )
-      }
-    }
+    const service = createCpaServer({
+      port,
+      localToken,
+      fetch: handler,
+      startBackground,
+      assertRestartAllowed: () => {
+        if (signInFlight) throw new Error("A Codex sign-in is in progress.")
+      },
+      reloadAccounts: async () => {
+        catalogs.clear()
+        await applyAccounts(await accountManager.load())
+      },
+    })
+    await service.start()
 
     async function discover(account: AccountRecord): Promise<DiscoveredModel[]> {
       try {
         const token = await refreshAccount(account)
         const found = await discoverModels(account, token)
         if (found.length > 0) {
-          for (const model of found)
-            await store.setModelSeen(account.id, model.id, "discovery", {
-              contextWindow: model.contextWindow,
-              efforts: model.efforts,
-            })
+          await Promise.all(
+            found.map((model) =>
+              store.setModelSeen(account.id, model.id, "discovery", {
+                contextWindow: model.contextWindow,
+                efforts: model.efforts,
+              }),
+            ),
+          )
           catalogs.set(account.id, found)
           account.models = found.map((m) => m.id)
           return found
@@ -161,8 +169,9 @@ export default Plugin.define({
       return FALLBACK_MODELS
     }
 
+    /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
     for (const account of accounts) {
-      if (owned) await discover(account)
+      if (service.owned()) await discover(account)
       else {
         const detail = await store.modelsDetail(account.id)
         if (detail.length > 0) {
@@ -174,6 +183,7 @@ export default Plugin.define({
         }
       }
     }
+    /* oxlint-enable no-await-in-loop */
 
     async function reloadProviders() {
       providerSettings = new Map(
@@ -199,7 +209,7 @@ export default Plugin.define({
           info: {
             ...Provider.Info.empty(providerID),
             name: provider.name || `CPA · ${account.email} (${account.planType})`,
-            package: "@opencode/ai/providers/openai-compatible/responses",
+            package: "@opencode/ai/providers/openai/responses",
             settings: { baseURL: `http://127.0.0.1:${port}/v1/acct/${account.slug}`, apiKey: localToken },
           },
           models: catalog.map((model) => toModelInfo(providerID, model)),
@@ -225,19 +235,18 @@ export default Plugin.define({
       }
     })
 
-    const daysAgo = (days: number) => Date.now() - days * 86_400_000
-
     async function applyAccounts(next: AccountRecord[]) {
       accounts = next
       for (const id of catalogs.keys()) if (!accounts.some((account) => account.id === id)) catalogs.delete(id)
       bySlug.clear()
       for (const account of accounts) bySlug.set(account.slug, account)
+      /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
       for (const account of accounts) {
         if (catalogs.has(account.id)) {
           account.models = catalogs.get(account.id)!.map((model) => model.id)
           continue
         }
-        if (owned) await discover(account)
+        if (service.owned()) await discover(account)
         else {
           const detail = await store.modelsDetail(account.id)
           const models = detail.length ? detail : FALLBACK_MODELS
@@ -245,6 +254,7 @@ export default Plugin.define({
           account.models = models.map((model) => model.id)
         }
       }
+      /* oxlint-enable no-await-in-loop */
       await reloadProviders()
       await emitAccount("", "accounts")
     }
@@ -310,12 +320,14 @@ export default Plugin.define({
                 input: (raw ?? {}) as AccountUsageInput,
                 refreshQuotas: async () => {
                   const results = []
+                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
                   for (const account of accounts) {
                     const provider = await accountManager.getProvider(account.id)
                     if (account.disabled || !provider.enabled) continue
                     const checked = await checkAccount(account)
                     results.push({ accountID: account.id, ok: checked.quota === "updated" })
                   }
+                  /* oxlint-enable no-await-in-loop */
                   return results
                 },
               }),
@@ -392,7 +404,7 @@ export default Plugin.define({
         options: { namespace: "cpa" },
         execute: async () => ({
           content: JSON.stringify(
-            (await safeAccounts()).map((account) => ({ ...account, models: account.providerModels })),
+            (await safeAccounts()).map((account) => Object.assign({}, account, { models: account.providerModels })),
             null,
             1,
           ),
@@ -409,7 +421,7 @@ export default Plugin.define({
           properties: { accountID: { type: "string" } },
         },
         options: { namespace: "cpa" },
-        execute: async (raw: unknown, context: any) => {
+        execute: async (raw, context) => {
           const input = raw as { accountID: string }
           await ctx.permission.assert({
             sessionID: context.sessionID,
@@ -444,17 +456,31 @@ export default Plugin.define({
       })
     })
 
-    const registration = await ctx.rpc.register(Cpa, {
-      getManagement: async () => json(await accountManager.getProviders()) as never,
-      updateProvider: async (raw: unknown) => {
-        const next = await accountManager.updateProvider(raw as Parameters<typeof accountManager.updateProvider>[0])
+    type CpaHandlers = Parameters<typeof ctx.rpc.register<typeof Cpa>>[1]
+    const rpcHandlers: CpaHandlers = {
+      restartServer: async () => {
+        if (signInFlight) throw new Error("A Codex sign-in is in progress.")
+        pluginLog.info("CPA server restart requested")
+        try {
+          await service.restart()
+          pluginLog.info("CPA server restarted")
+          await emitAccount("", "restarted")
+          return { restarted: true as const }
+        } catch (error) {
+          pluginLog.error("CPA server restart failed")
+          throw error
+        }
+      },
+      getManagement: () => accountManager.getProviders(),
+      updateProvider: async (input) => {
+        const next = await accountManager.updateProvider(input)
         await reloadProviders()
         await emitAccount(next.accountID, "provider")
-        return json(next) as never
+        return next
       },
-      importAccount: async (raw: unknown) => {
-        await applyAccounts(await accountManager.importAccount(raw as { filePath: string }))
-        return { imported: true } as never
+      importAccount: async (input) => {
+        await applyAccounts(await accountManager.importAccount(input))
+        return { imported: true as const }
       },
       signInChatGpt: async () => {
         if (signInFlight) {
@@ -468,7 +494,7 @@ export default Plugin.define({
             const saved = await accountManager.saveSignedInAccount(raw)
             await applyAccounts(saved.accounts)
             pluginLog.info("Codex sign-in succeeded")
-            return { signedIn: true, created: saved.created }
+            return { signedIn: true as const, created: saved.created }
           } catch (err) {
             const message = err instanceof Error ? err.message : "Codex sign-in failed"
             pluginLog.error(`Codex sign-in failed: ${message}`)
@@ -477,208 +503,212 @@ export default Plugin.define({
         })()
         signInFlight = run
         try {
-          return (await run) as never
+          return await run
         } finally {
           if (signInFlight === run) signInFlight = undefined
         }
       },
-      removeAccount: async (raw: unknown) => {
-        await applyAccounts(await accountManager.removeAccount(raw as { accountID: string }))
-        return { removed: true } as never
+      removeAccount: async (input) => {
+        await applyAccounts(await accountManager.removeAccount(input))
+        return { removed: true as const }
       },
-      checkAccount: async (raw: unknown) => {
-        const input = raw as { accountID: string; forceRefresh?: boolean }
-        const account = accounts.find((row) => row.id === input.accountID)
+      checkAccount: async ({ accountID, forceRefresh }) => {
+        const account = accounts.find((row) => row.id === accountID)
         if (!account) throw new Error("Account not found")
-        return json(await checkAccount(account, input.forceRefresh)) as never
+        return checkAccount(account, forceRefresh)
       },
-      overview: async (raw: unknown) => {
-        const input = (raw ?? {}) as { from?: string; to?: string; range?: CpaPreferences["range"] }
-        if (input.range)
-          return json(await store.overviewForDays(input.range === "today" ? 1 : input.range === "7d" ? 7 : 30)) as never
-        return json(
-          await store.overview(
-            input.from ? Date.parse(input.from) : daysAgo(7),
-            input.to ? Date.parse(input.to) : Date.now(),
-          ),
-        ) as never
+      overview: async ({ from, to, range }) => {
+        if (range) return store.overviewForDays(range === "today" ? 1 : range === "7d" ? 7 : 30)
+        return store.overview(from ? Date.parse(from) : daysAgo(7), to ? Date.parse(to) : Date.now())
       },
-      accounts: async () => json({ accounts: await safeAccounts() }) as never,
-      quota: async (raw: unknown, context: any) => {
-        const input = (raw ?? {}) as AccountInput
-        if (input.accountID && !accounts.some((a) => a.id === input.accountID)) {
-          return context.error("not_found", "account not found", { accountID: input.accountID })
-        }
-        return json({ snapshots: await store.latestQuota(input.accountID) }) as never
+      accounts: async () => ({ accounts: await safeAccounts() }),
+      quota: async ({ accountID }, context) => {
+        if (accountID && !accounts.some((account) => account.id === accountID))
+          return context.error("not_found", "account not found", { accountID })
+        return { snapshots: await store.latestQuota(accountID) }
       },
-      requestEvents: async (raw: unknown) => {
-        const input = (raw ?? {}) as EventsInput
-        return json(
-          await store.latestEvents({
-            from: daysAgo(7),
-            to: Date.now(),
-            ...input,
-            limit: input.limit ?? 50,
-          }),
-        ) as never
-      },
-      logs: async () => json({ lines: pluginLog.recent() }) as never,
-      refreshAccount: async (raw: unknown, context: any) => {
-        const input = raw as { accountID: string }
-        const account = accounts.find((a) => a.id === input.accountID)
-        if (!account) return context.error("not_found", "account not found", { accountID: input.accountID })
+      requestEvents: (input) =>
+        store.latestEvents({ from: daysAgo(7), to: Date.now(), ...input, limit: input.limit ?? 50 }),
+      logs: async () => ({ lines: pluginLog.recent() }),
+      refreshAccount: async ({ accountID }, context) => {
+        const account = accounts.find((row) => row.id === accountID)
+        if (!account) return context.error("not_found", "account not found", { accountID })
         const checked = await checkAccount(account)
         if (checked.credentials === "error" || checked.quota === "error")
           throw new Error(checked.message ?? "Account check failed")
         await discover(account)
         await reloadProviders()
         await emitAccount(account.id, "refreshed")
-        return { accountID: account.id, email: account.email, models: account.models } as never
+        return { accountID: account.id, email: account.email, models: account.models }
       },
-      quotaHistory: async (raw: unknown) => {
-        const input = (raw ?? {}) as { accountID?: string; model?: string; limit?: number }
-        return json({ snapshots: await store.quotaHistory(input.accountID, input.model, input.limit ?? 100) }) as never
-      },
-      setPrice: async (raw: unknown) => {
-        const input = raw as { model: string; inputPer1M?: number; outputPer1M?: number; cacheReadPer1M?: number }
-        const prev = (await store.getPrice(input.model)) ?? { inputPer1M: 0, outputPer1M: 0, cacheReadPer1M: 0 }
+      quotaHistory: async ({ accountID, model, limit }) => ({
+        snapshots: await store.quotaHistory(accountID, model, limit ?? 100),
+      }),
+      setPrice: async ({ model, inputPer1M, outputPer1M, cacheReadPer1M }) => {
+        const prev = (await store.getPrice(model)) ?? { inputPer1M: 0, outputPer1M: 0, cacheReadPer1M: 0 }
         const next = {
-          inputPer1M: input.inputPer1M ?? prev.inputPer1M,
-          outputPer1M: input.outputPer1M ?? prev.outputPer1M,
-          cacheReadPer1M: input.cacheReadPer1M ?? prev.cacheReadPer1M,
+          inputPer1M: inputPer1M ?? prev.inputPer1M,
+          outputPer1M: outputPer1M ?? prev.outputPer1M,
+          cacheReadPer1M: cacheReadPer1M ?? prev.cacheReadPer1M,
         }
-        await store.setPrice(input.model, next)
-        return { model: input.model, ...next } as never
+        await store.setPrice(model, next)
+        return { model, ...next }
       },
-      getPreferences: async () => json(await preferences.get()) as never,
-      updatePreferences: async (raw: unknown) => {
-        const next = await preferences.update(raw as Partial<CpaPreferences>)
+      getPreferences: () => preferences.get(),
+      updatePreferences: async (input) => {
+        const next = await preferences.update(input)
         await emitEvent("preferences.updated", {})
-        return json(next) as never
+        return next
       },
-
-      setQuotaDisplay: async (raw: unknown) => {
-        const input = raw as {
-          quotaDisplay: CpaPreferences["quotaDisplay"]
-        }
-
-        const next = await preferences.setQuotaDisplay(input.quotaDisplay)
-
+      setQuotaDisplay: async ({ quotaDisplay }) => {
+        const next = await preferences.setQuotaDisplay(quotaDisplay)
         await emitEvent("preferences.updated", {})
-
-        return json(next) as never
+        return next
       },
-    })
-    emitEvent = (name, data) => registration.events.emit(name, data as never)
+    }
+    const registration = await ctx.rpc.register(Cpa, sanitizeRpc(rpcHandlers))
+    registeredEvents = registration.events
 
-    const timers: ReturnType<typeof setInterval>[] = []
-    let watcher: ReturnType<typeof watch> | undefined
-    let watchTimer: ReturnType<typeof setTimeout> | undefined
-    let disposed = false
-    let syncing = false
-    let managementFingerprint = ""
-    async function syncAccounts() {
-      if (disposed || syncing) return
-      syncing = true
-      try {
-        const next = await accountManager.load()
-        const providers = await accountManager.getProviders()
-        const fingerprint = JSON.stringify([
-          next.map((account) => [account.id, account.slug, account.disabled]),
-          providers,
-        ])
-        if (!disposed && fingerprint !== managementFingerprint) {
-          managementFingerprint = fingerprint
-          await applyAccounts(next)
-        }
-      } catch {
-        // Keep the last working state; transient filesystem failures retry next tick.
-      } finally {
-        syncing = false
-      }
-    }
-    timers.push(setInterval(() => void syncAccounts(), 10_000))
-    if (!owned) {
-      // Adopter: the owner instance discovers catalogs into KV; mirror them here.
-      timers.push(
-        setInterval(async () => {
-          if (disposed) return
-          try {
-            let changed = false
-            for (const account of accounts) {
-              if (disposed) return
-              const detail = await store.modelsDetail(account.id)
-              if (detail.length > 0 && detail.map((m) => m.id).join() !== account.models.join()) {
-                catalogs.set(account.id, detail)
-                account.models = detail.map((m) => m.id)
-                changed = true
-              }
-            }
-            if (changed && !disposed) await reloadProviders()
-          } catch {
-            /* Retry catalog mirroring next tick. */
+    function startBackground() {
+      const timers: ReturnType<typeof setInterval>[] = []
+      let watcher: ReturnType<typeof watch> | undefined
+      let watchTimer: ReturnType<typeof setTimeout> | undefined
+      let disposed = false
+      let syncing = false
+      let managementFingerprint = ""
+      async function syncAccounts() {
+        if (disposed || syncing) return
+        syncing = true
+        try {
+          const next = await accountManager.load()
+          const providers = await accountManager.getProviders()
+          const fingerprint = JSON.stringify([
+            next.map((account) => [account.id, account.slug, account.disabled]),
+            providers,
+          ])
+          if (!disposed && fingerprint !== managementFingerprint) {
+            managementFingerprint = fingerprint
+            await applyAccounts(next)
           }
-        }, 60_000),
-      )
-    }
-    if (owned) {
-      const pollQuota = async () => {
-        for (const account of accounts) {
-          if (disposed) return
-          if (account.disabled) continue
-          try {
-            if (account.source === "siwc") continue
-            const token = await refreshAccount(account)
-            const wham = await fetchWhamUsage(account, token)
-            if (wham) {
-              pluginLog.info(`Quota check for ${account.email}: updated`)
-              await store.saveQuota(account.id, undefined, wham.snapshot)
-              await emitAccount(account.id, "quota")
-            } else pluginLog.error(`Quota check for ${account.email}: error`)
-          } catch {
-            pluginLog.error(`Quota check for ${account.email}: error`)
-          }
+        } catch {
+          // Keep the last working state; transient filesystem failures retry next tick.
+        } finally {
+          syncing = false
         }
       }
-      void pollQuota()
-      timers.push(setInterval(() => void pollQuota(), 60_000))
-      timers.push(
-        setInterval(async () => {
-          try {
-            for (const account of accounts) {
-              if (disposed) return
-              await discover(account)
+      const pending = new Set<Promise<unknown>>()
+      function runBackground(action: () => Promise<void>) {
+        if (disposed) return
+        const task = action().catch(() => undefined)
+        pending.add(task)
+        void task.finally(() => pending.delete(task))
+      }
+      timers.push(setInterval(() => runBackground(syncAccounts), 10_000))
+      if (!service.owned()) {
+        // Adopter: the owner instance discovers catalogs into KV; mirror them here.
+        timers.push(
+          setInterval(
+            () =>
+              runBackground(async () => {
+                if (disposed) return
+                try {
+                  let changed = false
+                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+                  for (const account of accounts) {
+                    if (disposed) return
+                    const detail = await store.modelsDetail(account.id)
+                    if (detail.length > 0 && detail.map((m) => m.id).join() !== account.models.join()) {
+                      catalogs.set(account.id, detail)
+                      account.models = detail.map((m) => m.id)
+                      changed = true
+                    }
+                  }
+                  /* oxlint-enable no-await-in-loop */
+                  if (changed && !disposed) await reloadProviders()
+                } catch {
+                  /* Retry catalog mirroring next tick. */
+                }
+              }),
+            60_000,
+          ),
+        )
+      }
+      if (service.owned()) {
+        const pollQuota = async () => {
+          /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+          for (const account of accounts) {
+            if (disposed) return
+            if (account.disabled) continue
+            try {
+              if (account.source === "siwc") continue
+              const token = await refreshAccount(account)
+              const wham = await fetchWhamUsage(account, token)
+              if (wham) {
+                pluginLog.info(`Quota check for ${account.email}: updated`)
+                await store.saveQuota(account.id, undefined, wham.snapshot)
+                await emitAccount(account.id, "quota")
+              } else pluginLog.error(`Quota check for ${account.email}: error`)
+            } catch {
+              pluginLog.error(`Quota check for ${account.email}: error`)
             }
-            if (!disposed) await reloadProviders()
-          } catch {
-            /* Retry discovery next tick. */
           }
-        }, 15 * 60_000),
-      )
-      try {
-        watcher = watch(accountsDir, () => {
-          clearTimeout(watchTimer)
-          watchTimer = setTimeout(() => void syncAccounts(), 300)
-        })
-        watcher.on("error", () => {
-          watcher?.close()
-          watcher = undefined
-        })
-      } catch {
-        // An account can be imported without an existing source folder. Polling finds later additions.
+          /* oxlint-enable no-await-in-loop */
+        }
+        runBackground(pollQuota)
+        timers.push(setInterval(() => runBackground(pollQuota), 60_000))
+        timers.push(
+          setInterval(
+            () =>
+              runBackground(async () => {
+                try {
+                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+                  for (const account of accounts) {
+                    if (disposed) return
+                    await discover(account)
+                  }
+                  /* oxlint-enable no-await-in-loop */
+                  if (!disposed) await reloadProviders()
+                } catch {
+                  /* Retry discovery next tick. */
+                }
+              }),
+            15 * 60_000,
+          ),
+        )
+        try {
+          watcher = watch(accountsDir, () => {
+            clearTimeout(watchTimer)
+            watchTimer = setTimeout(() => runBackground(syncAccounts), 300)
+          })
+          watcher.on("error", () => {
+            watcher?.close()
+            watcher = undefined
+          })
+        } catch {
+          // An account can be imported without an existing source folder. Polling finds later additions.
+        }
+      }
+
+      return async () => {
+        disposed = true
+        clearTimeout(watchTimer)
+        for (const timer of timers) clearInterval(timer)
+        watcher?.close()
+        await Promise.allSettled(pending)
       }
     }
+    service.startBackground()
 
-    pluginLog.info(`CPA loaded (${accounts.length} accounts, proxy ${owned ? "owned" : "adopted"} on :${port})`)
-    console.log(`[cpa] loaded (${accounts.length} accounts, proxy ${owned ? "owned" : "adopted"} on :${port})`)
-    return () => {
-      disposed = true
-      clearTimeout(watchTimer)
-      for (const timer of timers) clearInterval(timer)
-      watcher?.close()
+    pluginLog.info(
+      `CPA loaded (${accounts.length} accounts, proxy ${service.owned() ? "owned" : "adopted"} on :${port})`,
+    )
+    console.log(
+      `[cpa] loaded (${accounts.length} accounts, proxy ${service.owned() ? "owned" : "adopted"} on :${port})`,
+    )
+    return async () => {
+      await service.stop()
       setWhamStatusNote(undefined)
       stopLogEmit()
-      if (owned) server?.stop(true)
       console.log("[cpa] unloaded")
     }
   },

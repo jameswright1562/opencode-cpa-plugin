@@ -9,7 +9,8 @@ import {
   upstreamHeaders,
 } from "./codex"
 import type { Store, UsageEvent } from "./store"
-import { observeStream } from "./usage"
+import { observeStream, readUsage } from "./usage"
+import { jsonObject } from "./json"
 
 export type ProxyDeps = {
   getAccount(slug: string): AccountRecord | undefined
@@ -70,9 +71,10 @@ export function createProxyHandler(deps: ProxyDeps) {
       })
     }
     const match = url.pathname.match(/^\/v1\/acct\/([^/]+)(\/.*)$/)
-    if (!match) return openAIError(404, `unknown path ${url.pathname}`)
-    const slug = decodeURIComponent(match[1]!)
-    const subpath = match[2]!
+    const encodedSlug = match?.[1]
+    const subpath = match?.[2]
+    if (!encodedSlug || !subpath) return openAIError(404, `unknown path ${url.pathname}`)
+    const slug = decodeURIComponent(encodedSlug)
     const account = deps.getAccount(slug)
     if (!account) return openAIError(404, `unknown CPA account: ${slug}`, "account_not_found")
     if (account.disabled)
@@ -102,12 +104,9 @@ export function createProxyHandler(deps: ProxyDeps) {
       req.headers.get("x-session-id") ??
       req.headers.get("x-opencode-session") ??
       undefined
-    let payload: Record<string, any>
-    try {
-      payload = (await req.clone().json()) as Record<string, any>
-    } catch {
-      return openAIError(400, "request body must be JSON")
-    }
+    const parsed = jsonObject(await req.json().catch(() => undefined))
+    if (!parsed) return openAIError(400, "request body must be a JSON object")
+    let payload = parsed
     const model = typeof payload.model === "string" ? payload.model : undefined
     if (!model) return openAIError(400, "missing model")
     if (policy?.models.length && !policy.models.includes(model))
@@ -116,12 +115,16 @@ export function createProxyHandler(deps: ProxyDeps) {
       await record(account, { model, stream: payload.stream === true, sessionID }, 404, startedAt)
       return openAIError(404, `model ${model} is not available on account ${account.email}`, "model_not_available")
     }
+    const compact = subpath === "/responses/compact"
     // Codex rejects stored responses. Both routes keep one cache key for the whole session.
     const siwc = account.source === "siwc"
     payload = siwc ? prepareSiwcBody(payload, sessionID) : prepareCodexBody(payload, sessionID)
+    // `/responses/compact` is a JSON endpoint, not a streaming generation route.
+    if (compact) delete payload.stream
     const cacheID = typeof payload.prompt_cache_key === "string" ? payload.prompt_cache_key : undefined
     const bodyText = JSON.stringify(payload)
-    const reasoningEffort = typeof payload.reasoning?.effort === "string" ? payload.reasoning.effort : undefined
+    const effort = jsonObject(payload.reasoning)?.effort
+    const reasoningEffort = typeof effort === "string" ? effort : undefined
     const isStream = payload.stream === true
 
     const forward = async (token: string) =>
@@ -209,22 +212,18 @@ export function createProxyHandler(deps: ProxyDeps) {
     }
 
     const text = upstream.body ? await upstream.text().catch(() => "") : ""
-    let usage: Record<string, any> | undefined
+    let usage: unknown
     try {
-      usage = (JSON.parse(text) as Record<string, any>).usage
+      usage = jsonObject(JSON.parse(text))?.usage
     } catch {
-      // non-JSON error body
+      // The upstream error body may be plain text.
     }
     await record(
       account,
       {
         model,
         reasoningEffort,
-        inputTokens: usage?.input_tokens,
-        outputTokens: usage?.output_tokens,
-        reasoningTokens: usage?.output_tokens_details?.reasoning_tokens,
-        cachedTokens: usage?.input_tokens_details?.cached_tokens,
-        totalTokens: usage?.total_tokens,
+        ...readUsage(usage),
         failed: upstream.status >= 400,
         stream: false,
         sessionID,

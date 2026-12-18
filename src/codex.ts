@@ -1,3 +1,4 @@
+import { jsonNumber, jsonObject } from "./json"
 import type { AccountRecord } from "./accounts"
 import type { QuotaSnapshot } from "./store"
 
@@ -37,6 +38,14 @@ const SIWC_DROP = [
   "user",
 ] as const
 
+function withoutOpenCodeControls(payload: Record<string, unknown>) {
+  const next = { ...payload }
+  for (const key of Object.keys(next)) {
+    if (/^opencode/i.test(key)) delete next[key]
+  }
+  return next
+}
+
 export function upstreamHeaders(account: AccountRecord, token: string, sessionID?: string) {
   return {
     Authorization: `Bearer ${token}`,
@@ -70,7 +79,7 @@ export function codexCacheKey(payload: Record<string, unknown>, sessionID?: stri
 
 /** Shape a ChatGPT Codex request so the next turn can reuse the same prefix. */
 export function prepareCodexBody(payload: Record<string, unknown>, sessionID?: string) {
-  const next: Record<string, unknown> = { ...payload }
+  const next = withoutOpenCodeControls(payload)
   if (next.max_output_tokens == null) {
     const fallback = next.max_completion_tokens ?? next.max_tokens
     if (typeof fallback === "number") next.max_output_tokens = fallback
@@ -95,7 +104,7 @@ function developerRole(item: unknown) {
 
 /** Shape a Responses request for ChatGPT plan usage. */
 export function prepareSiwcBody(payload: Record<string, unknown>, sessionID?: string) {
-  const next: Record<string, unknown> = { ...payload }
+  const next = withoutOpenCodeControls(payload)
   for (const key of SIWC_DROP) delete next[key]
   if (Array.isArray(next.input)) {
     const kept: unknown[] = []
@@ -192,7 +201,16 @@ function listed(models: RemoteModel[] | undefined, requireApi: boolean): Discove
     }))
 }
 
-type WhamWindow = { used_percent?: number; reset_at?: number }
+function whamWindow(name: string, value: unknown) {
+  const window = jsonObject(value)
+  if (!window) return undefined
+  const resetAt = jsonNumber(window.reset_at)
+  return {
+    name,
+    usedPercent: jsonNumber(window.used_percent),
+    resetsAt: resetAt ? resetAt * 1000 : undefined,
+  }
+}
 
 let whamStatusNote: ((status: number, email: string) => void) | undefined
 
@@ -218,19 +236,26 @@ export async function fetchWhamUsage(
     // A log hook must not change the quota result.
   }
   if (!res.ok) return undefined
-  const data = (await res.json()) as Record<string, any>
-  const limit = data.rate_limit ?? {}
-  const window = (name: string, w: WhamWindow | undefined) =>
-    w ? { name, usedPercent: w.used_percent, resetsAt: w.reset_at ? w.reset_at * 1000 : undefined } : undefined
-  const windows = [window("primary", limit.primary_window), window("secondary", limit.secondary_window)].filter(
-    (w): w is NonNullable<typeof w> => w !== undefined,
-  )
+  const data = jsonObject(await res.json())
+  const limit = jsonObject(data?.rate_limit)
+  const windows = [
+    whamWindow("primary", limit?.primary_window),
+    whamWindow("secondary", limit?.secondary_window),
+  ].filter((item) => item !== undefined)
   const availability: Record<string, { available: boolean; availableAt?: string }> = {}
-  for (const [model, info] of Object.entries((data.model_usage ?? {}) as Record<string, any>)) {
-    availability[model] = { available: info.available !== false, availableAt: info.available_at }
+  for (const [model, value] of Object.entries(jsonObject(data?.model_usage) ?? {})) {
+    const info = jsonObject(value)
+    if (!info) continue
+    availability[model] = {
+      available: info.available !== false,
+      availableAt: typeof info.available_at === "string" ? info.available_at : undefined,
+    }
   }
+  const planType = typeof data?.plan_type === "string" ? data.plan_type : undefined
+  const snapshot = { ts: Date.now(), planType, windows }
+  if (!windows.some((item) => item.usedPercent !== undefined || item.resetsAt !== undefined)) return undefined
   return {
-    snapshot: { ts: Date.now(), planType: data.plan_type, windows },
+    snapshot,
     availability,
   }
 }
@@ -265,22 +290,22 @@ export function quotaFromHeaders(headers: Headers, ts = Date.now()): QuotaSnapsh
   }
 }
 
-type RateWindow = { used_percent?: number; usedPercent?: number; reset_at?: number; resetAt?: number }
-
 /**
  * Codex backend SSE event `codex.rate_limits`. primary is the 5-hour window,
  * secondary is the weekly window. Sign in with ChatGPT replies do not send this event.
  */
-export function quotaFromRateLimitEvent(event: Record<string, any>, ts = Date.now()): QuotaSnapshot | undefined {
-  if (event.type !== "codex.rate_limits") return undefined
-  const limits = (event.rate_limits ?? event.rateLimit) as Record<string, RateWindow> | undefined
-  if (!limits || typeof limits !== "object") return undefined
+export function quotaFromRateLimitEvent(event: Record<string, unknown>, ts = Date.now()): QuotaSnapshot | undefined {
+  const limits = jsonObject(event.rate_limits ?? event.rateLimit)
+  const subscription = event.type === "response.subscription_usage" ? jsonObject(event.subscription) : undefined
+  if (event.type !== "codex.rate_limits" && !subscription) return undefined
   const window = (name: "primary" | "secondary") => {
-    const item = limits[name]
-    if (!item || typeof item !== "object") return undefined
+    const item = jsonObject(
+      subscription ? (name === "primary" ? subscription.window : subscription.weekly) : limits?.[name],
+    )
+    if (!item) return undefined
     const used = item.used_percent ?? item.usedPercent
     if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) return undefined
-    const reset = item.reset_at ?? item.resetAt
+    const reset = item.reset_at ?? item.resetAt ?? item.resets_at ?? item.resetsAt
     const resetsAt =
       typeof reset === "number" && Number.isFinite(reset) && reset > 0
         ? reset < 1e12
@@ -293,6 +318,6 @@ export function quotaFromRateLimitEvent(event: Record<string, any>, ts = Date.no
     (item): item is NonNullable<typeof item> => item !== undefined,
   )
   if (!windows.length) return undefined
-  const plan = event.plan_type ?? event.planType ?? limits.plan_type
+  const plan = event.plan_type ?? event.planType ?? limits?.plan_type ?? subscription?.tier
   return { ts, planType: typeof plan === "string" ? plan : undefined, windows }
 }

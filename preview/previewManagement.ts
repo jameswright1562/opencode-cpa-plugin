@@ -87,23 +87,24 @@ export function createPreviewManagement(base: CpaDataSource) {
     ...base,
     accounts: async () =>
       Promise.all(
-        (await accounts()).map(async (account) => ({
-          ...account,
-          disabled:
-            account.disabled ||
-            (!(await provider(account.id)).enabled ? "Provider disabled in CPA settings" : undefined),
-          providerModels: account.models.filter(
-            (model) => !providers.get(account.id)?.models.length || providers.get(account.id)!.models.includes(model),
-          ),
-        })),
+        (await accounts()).map(async (account) =>
+          Object.assign({}, account, {
+            disabled:
+              account.disabled ||
+              (!(await provider(account.id)).enabled ? "Provider disabled in CPA settings" : undefined),
+            providerModels: account.models.filter(
+              (model) => !providers.get(account.id)?.models.length || providers.get(account.id)!.models.includes(model),
+            ),
+          }),
+        ),
       ),
     quota: async () =>
       [
         ...(await base.quota()).filter(
-          (row) => !snapshots.has(row.key.split("/")[2]) && !removed.has(row.key.split("/")[2]),
+          (row) => !snapshots.has(row.key.split("/")[2] ?? "") && !removed.has(row.key.split("/")[2] ?? ""),
         ),
         ...snapshots.values(),
-      ].filter((row) => !removed.has(row.key.split("/")[2])),
+      ].filter((row) => !removed.has(row.key.split("/")[2] ?? "")),
     subscribe,
   }
   return { loader, management }

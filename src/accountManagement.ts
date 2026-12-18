@@ -76,6 +76,7 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
       if (!unsafeID(account.id) && !saved.removed.includes(account.id) && (account.accessToken || account.refreshToken))
         byID.set(account.id, account)
     }
+    /* oxlint-disable no-await-in-loop -- Serialize account lifecycle writes to preserve removal and refresh ordering. */
     for (const account of await loadAccountsDir(options.sourceDir)) {
       if (
         unsafeID(account.id) ||
@@ -92,6 +93,7 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
       account.filePath = dest
       byID.set(account.id, account)
     }
+    /* oxlint-enable no-await-in-loop */
     const usedSlugs = new Set(Object.values(saved.slugs))
     let slugsChanged = false
     const previous = new Map(current.map((account) => [account.id, account]))
@@ -255,6 +257,7 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
         removing.removed = true
         removing.disabled = "Account removed"
         await removing.inflight?.catch(() => undefined)
+        /* oxlint-disable no-await-in-loop -- Serialize account lifecycle writes to preserve removal and refresh ordering. */
         for (const account of await loadAccountsDir(options.copyDir)) {
           if (account.id !== input.accountID) continue
           const path = resolve(account.filePath)
@@ -265,6 +268,7 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
             if (error.code !== "ENOENT") throw error
           })
         }
+        /* oxlint-enable no-await-in-loop */
         return readAccounts(saved)
       }),
   }

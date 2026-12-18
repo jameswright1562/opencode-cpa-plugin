@@ -48,7 +48,7 @@ export function createMockLoader(scenario: Scenario): CpaDataSource {
       ]
     }
     accounts.push({
-      ...accounts[0],
+      ...accounts.at(0)!,
       id: "demo-team",
       slug: "team-development-account",
       email: "team-development-account@example.com",

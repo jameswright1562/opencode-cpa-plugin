@@ -1,3 +1,10 @@
+const request = (model: string) =>
+  new Request("http://localhost/v1/acct/tester/responses", {
+    method: "POST",
+    headers: { authorization: "Bearer local-token", "content-type": "application/json" },
+    body: JSON.stringify({ model }),
+  })
+
 import { expect, test } from "bun:test"
 import { parseAccountFile } from "../src/accounts"
 import { createProxyHandler } from "../src/proxy"
@@ -16,7 +23,7 @@ function fakeStorage(): StorageLike {
       map.delete(key)
     },
     async scan({ prefix, after, limit = 1000 }) {
-      const keys = [...map.keys()].filter((k) => k.startsWith(prefix) && (!after || k > after)).sort()
+      const keys = [...map.keys()].filter((k) => k.startsWith(prefix) && (!after || k > after)).toSorted()
       const capped = Math.min(Math.max(Math.floor(limit), 1), 1000)
       const page = keys.slice(0, capped)
       return {
@@ -50,12 +57,6 @@ test("provider policies block disabled accounts and restricted models before for
     store: createStore(fakeStorage()),
     localToken: "local-token",
   })
-  const request = (model: string) =>
-    new Request("http://localhost/v1/acct/tester/responses", {
-      method: "POST",
-      headers: { authorization: "Bearer local-token", "content-type": "application/json" },
-      body: JSON.stringify({ model }),
-    })
   expect((await handler(request("gpt-test"))).status).toBe(403)
   enabled = true
   expect((await handler(request("gpt-test"))).status).toBe(403)
@@ -78,7 +79,7 @@ async function setup() {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
-      const body = (await req.json()) as Record<string, any>
+      const body = (await req.json()) as Record<string, unknown>
       seenStoreFlag = body.store
       if (body.model === "gpt-429") {
         return Response.json(
@@ -95,6 +96,25 @@ async function setup() {
               rate_limits: {
                 primary: { used_percent: 42, reset_at: 1_900_000_000 },
                 secondary: { used_percent: 7, reset_at: 1_900_100_000 },
+              },
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({
+              type: "response.completed",
+              response: { usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+            })}\n\n`,
+          ].join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      if (body.model === "gpt-subscription") {
+        return new Response(
+          [
+            `event: response.subscription_usage\ndata: ${JSON.stringify({
+              type: "response.subscription_usage",
+              subscription: {
+                tier: "plus",
+                window: { resets_at: 1_900_000_000, used_percent: 35 },
+                weekly: { resets_at: 1_900_100_000, used_percent: 18 },
               },
             })}\n\n`,
             `event: response.completed\ndata: ${JSON.stringify({
@@ -152,11 +172,13 @@ test("streams upstream SSE, forces store:false, records usage + rollup", async (
 
     // usage recording is async (stream done) — give it a tick via latestEvents scan retry
     let events: Awaited<ReturnType<typeof store.latestEvents>> | undefined
+    /* oxlint-disable no-await-in-loop -- Poll asynchronous writes between store reads. */
     for (let i = 0; i < 20; i++) {
       events = await store.latestEvents({ from: 0, to: Date.now() + 1000 })
       if (events.events.length > 0) break
       await new Promise((r) => setTimeout(r, 25))
     }
+    /* oxlint-enable no-await-in-loop */
     expect(events?.events).toHaveLength(1)
     expect(events?.events[0]?.inputTokens).toBe(100)
     expect(events?.events[0]?.cachedTokens).toBe(40)
@@ -182,9 +204,7 @@ test("rejects models the pinned account lacks, without calling upstream", async 
 
 test("codex requests pin the session cache key and send developer prompts", async () => {
   const account = fixtureAccount()
-  let seen:
-    | { session: string | null; thread: string | null; body: Record<string, unknown> }
-    | undefined
+  let seen: { session: string | null; thread: string | null; body: Record<string, unknown> } | undefined
   const upstream = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -219,6 +239,9 @@ test("codex requests pin the session cache key and send developer prompts", asyn
           stream: true,
           store: true,
           temperature: 0,
+          opencodeCompaction: { enabled: true },
+          opencodeHostAgent: "build",
+          opencodeFutureControl: true,
           previous_response_id: "resp_old",
           prompt_cache_key: "per-request",
           prompt_cache_retention: "24h",
@@ -235,6 +258,9 @@ test("codex requests pin the session cache key and send developer prompts", asyn
     expect(seen?.body.prompt_cache_key).toBe("ses_cache")
     expect(seen?.body.prompt_cache_retention).toBeUndefined()
     expect(seen?.body.previous_response_id).toBeUndefined()
+    expect(seen?.body.opencodeCompaction).toBeUndefined()
+    expect(seen?.body.opencodeHostAgent).toBeUndefined()
+    expect(seen?.body.opencodeFutureControl).toBeUndefined()
     expect(seen?.body.temperature).toBeUndefined()
     expect(seen?.body.store).toBe(false)
     expect(seen?.body.input).toEqual([
@@ -290,6 +316,8 @@ test("siwc accounts call the Responses API and drop unsupported fields", async (
         body: JSON.stringify({
           model: "gpt-6.1-sol",
           temperature: 0,
+          opencodeCompaction: { enabled: true },
+          opencodeHostAgent: "build",
           previous_response_id: "resp_old",
           store: true,
           stream: false,
@@ -305,11 +333,60 @@ test("siwc accounts call the Responses API and drop unsupported fields", async (
     expect(seen?.authorization).toBe("Bearer plan-access")
     expect(seen?.account).toBeNull()
     expect(seen?.body.temperature).toBeUndefined()
+    expect(seen?.body.opencodeCompaction).toBeUndefined()
+    expect(seen?.body.opencodeHostAgent).toBeUndefined()
     expect(seen?.body.previous_response_id).toBeUndefined()
     expect(seen?.body.store).toBe(false)
     expect(seen?.body.stream).toBe(true)
     expect(seen?.body.instructions).toBe("Be brief.")
     expect(seen?.body.input).toEqual([{ role: "user", content: "Hi" }])
+  } finally {
+    upstream.stop(true)
+  }
+})
+
+test("compaction forwards complete input without enabling streaming", async () => {
+  const account = fixtureAccount()
+  let seen: { url: string; body: Record<string, unknown> } | undefined
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      seen = {
+        url: req.url,
+        body: (await req.json()) as Record<string, unknown>,
+      }
+      return Response.json({
+        object: "response.compaction",
+        output: [{ type: "compaction", encrypted_content: "checkpoint" }],
+        usage: { input_tokens: 4, output_tokens: 1, total_tokens: 5 },
+      })
+    },
+  })
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+    upstreamBase: `http://127.0.0.1:${upstream.port}`,
+  })
+  try {
+    const input = [
+      { role: "developer", content: "Keep the full context." },
+      { role: "user", content: [{ type: "input_text", text: "Compact this" }] },
+    ]
+    const res = await handler(
+      new Request("http://localhost/v1/acct/tester/responses/compact", {
+        method: "POST",
+        headers: { authorization: "Bearer local-token", "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-test", input, previous_response_id: "resp-old" }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(seen?.url).toBe(`http://127.0.0.1:${upstream.port}/responses/compact`)
+    expect(seen?.body.input).toEqual(input)
+    expect(seen?.body.previous_response_id).toBeUndefined()
+    expect(seen?.body.stream).toBeUndefined()
+    expect((await res.json()).object).toBe("response.compaction")
   } finally {
     upstream.stop(true)
   }
@@ -323,16 +400,46 @@ test("codex route stores 5-hour and weekly windows from codex.rate_limits", asyn
     expect(res.status).toBe(200)
     await res.text()
     let quota: Awaited<ReturnType<typeof store.latestQuota>> = []
+    /* oxlint-disable no-await-in-loop -- Poll asynchronous writes between store reads. */
     for (let i = 0; i < 20; i++) {
       quota = await store.latestQuota(account.id)
       if (quota.length > 0) break
       await new Promise((r) => setTimeout(r, 25))
     }
+    /* oxlint-enable no-await-in-loop */
     expect(quota[0]?.planType).toBe("plus")
     expect(quota[0]?.windows).toEqual([
       { name: "primary", usedPercent: 42, resetsAt: 1_900_000_000_000 },
       { name: "secondary", usedPercent: 7, resetsAt: 1_900_100_000_000 },
     ])
+  } finally {
+    proxy.stop(true)
+    upstream.stop(true)
+  }
+})
+
+test("codex route stores limits from response.subscription_usage", async () => {
+  const { store, account, proxy, upstream } = await setup()
+  account.models = ["gpt-subscription"]
+  try {
+    const res = await call(proxy, "tester", { model: "gpt-subscription", stream: true, input: [] })
+    expect(res.status).toBe(200)
+    await res.text()
+    let quota: Awaited<ReturnType<typeof store.latestQuota>> = []
+    /* oxlint-disable no-await-in-loop -- Poll asynchronous writes between store reads. */
+    for (let i = 0; i < 20; i++) {
+      quota = await store.latestQuota(account.id)
+      if (quota.length > 0) break
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    /* oxlint-enable no-await-in-loop */
+    expect(quota[0]).toMatchObject({
+      planType: "plus",
+      windows: [
+        { name: "primary", usedPercent: 35, resetsAt: 1_900_000_000_000 },
+        { name: "secondary", usedPercent: 18, resetsAt: 1_900_100_000_000 },
+      ],
+    })
   } finally {
     proxy.stop(true)
     upstream.stop(true)

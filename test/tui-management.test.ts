@@ -3,6 +3,10 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { openTuiManagement } from "../src/tuiManagement"
 import type { ManagementSource } from "../src/managementData"
 
+const accounts = async () => [
+  { id: "one", slug: "personal", email: "private@example.com", planType: "plus", models: ["gpt-test"] },
+]
+
 function fixture(choices: unknown[], prompts: (string | undefined)[] = [], confirmed = false) {
   const calls: unknown[] = []
   const messages: string[] = []
@@ -49,18 +53,17 @@ function fixture(choices: unknown[], prompts: (string | undefined)[] = [], confi
       },
     },
   } as unknown as Pick<Plugin.Context, "ui">
-  const accounts = async () => [
-    { id: "one", slug: "personal", email: "private@example.com", planType: "plus", models: ["gpt-test"] },
-  ]
   return { source, context, accounts, calls, messages }
 }
 
 test("terminal removal requires explicit confirmation and cancelled prompts never mutate", async () => {
+  /* oxlint-disable no-await-in-loop -- Exercise each dialog sequence before checking its recorded actions. */
   for (const selections of [[undefined], ["remove", undefined], ["remove", "one"], ["import"]]) {
     const state = fixture(selections)
     await openTuiManagement(state.context, state.source, state.accounts)
     expect(state.calls).toEqual([])
   }
+  /* oxlint-enable no-await-in-loop */
   const state = fixture(["remove", "one"], [], true)
   await openTuiManagement(state.context, state.source, state.accounts)
   expect(state.calls).toEqual([{ accountID: "one" }])
@@ -77,6 +80,7 @@ test("terminal provider settings save model restrictions and reject unavailable 
 })
 
 test("terminal health check shows quota and reset data and force rotation is separate", async () => {
+  /* oxlint-disable no-await-in-loop -- Exercise each dialog sequence before checking its recorded actions. */
   for (const action of ["check", "tokens"]) {
     const state = fixture([action, "one"])
     await openTuiManagement(state.context, state.source, state.accounts)
@@ -85,6 +89,7 @@ test("terminal health check shows quota and reset data and force rotation is sep
     expect(state.messages[0]).toContain("resets")
     expect(state.messages[0]).not.toContain("private@example.com")
   }
+  /* oxlint-enable no-await-in-loop */
 })
 
 test("terminal sign-in opens ChatGPT and keeps private errors off the toast", async () => {

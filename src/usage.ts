@@ -1,4 +1,5 @@
 import { quotaFromRateLimitEvent } from "./codex"
+import { jsonNumber, jsonObject } from "./json"
 import type { QuotaSnapshot } from "./store"
 
 export type Observed = {
@@ -17,27 +18,29 @@ export type Observed = {
   quota?: QuotaSnapshot
 }
 
-type UsageShape = {
-  input_tokens?: number
-  output_tokens?: number
-  prompt_tokens?: number
-  completion_tokens?: number
-  total_tokens?: number
-  input_tokens_details?: { cached_tokens?: number }
-  output_tokens_details?: { reasoning_tokens?: number }
+export function readUsage(value: unknown) {
+  const usage = jsonObject(value)
+  return {
+    inputTokens: jsonNumber(usage?.input_tokens),
+    outputTokens: jsonNumber(usage?.output_tokens),
+    totalTokens: jsonNumber(usage?.total_tokens),
+    cachedTokens: jsonNumber(jsonObject(usage?.input_tokens_details)?.cached_tokens),
+    reasoningTokens: jsonNumber(jsonObject(usage?.output_tokens_details)?.reasoning_tokens),
+  }
 }
 
-function applyUsage(obs: Observed, usage: UsageShape | undefined) {
-  if (!usage) return
-  const input = usage.input_tokens ?? usage.prompt_tokens
-  const output = usage.output_tokens ?? usage.completion_tokens
-  const total = usage.total_tokens ?? (input !== undefined && output !== undefined ? input + output : undefined)
+function applyUsage(obs: Observed, value: unknown) {
+  const parsed = readUsage(value)
+  const usage = jsonObject(value)
+  const input = parsed.inputTokens ?? jsonNumber(usage?.prompt_tokens)
+  const output = parsed.outputTokens ?? jsonNumber(usage?.completion_tokens)
+  const total = parsed.totalTokens ?? (input !== undefined && output !== undefined ? input + output : undefined)
   if (input === undefined && output === undefined && total === undefined) return
   obs.inputTokens = input
   obs.outputTokens = output
   obs.totalTokens = total
-  obs.cachedTokens = usage.input_tokens_details?.cached_tokens
-  obs.reasoningTokens = usage.output_tokens_details?.reasoning_tokens
+  obs.cachedTokens = parsed.cachedTokens
+  obs.reasoningTokens = parsed.reasoningTokens
 }
 
 /**
@@ -52,26 +55,24 @@ export function observeStream(
   const obs: Observed = { status, failed: status >= 400 }
   let buffer = ""
   let settled = false
-  let resolveDone: (obs: Observed) => void = () => undefined
-  const done = new Promise<Observed>((resolve) => {
-    resolveDone = resolve
-  })
+  const { promise: done, resolve } = Promise.withResolvers<Observed>()
   const finish = () => {
     if (settled) return
     settled = true
     obs.latencyMs = Date.now() - startedAt
-    resolveDone(obs)
+    resolve(obs)
   }
   const handleLine = (line: string) => {
     if (!line.startsWith("data:")) return
     const data = line.slice(5).trim()
     if (!data || data === "[DONE]") return
     try {
-      const event = JSON.parse(data) as Record<string, any>
-      const usage = (event.response?.usage ?? event.usage) as UsageShape | undefined
+      const event = jsonObject(JSON.parse(data))
+      if (!event) return
+      const response = jsonObject(event.response)
       if (event.type === "response.completed" || event.type === "response.incomplete") {
-        if (event.response?.model) obs.responseModel = event.response.model
-        applyUsage(obs, usage)
+        if (typeof response?.model === "string" && response.model) obs.responseModel = response.model
+        applyUsage(obs, response?.usage ?? event.usage)
       }
       const quota = quotaFromRateLimitEvent(event)
       if (quota) obs.quota = quota

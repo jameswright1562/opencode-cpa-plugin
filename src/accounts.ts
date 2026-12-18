@@ -150,7 +150,8 @@ export async function loadAccountsDir(dir: string, copyDir?: string): Promise<Ac
   if (copyDir) await mkdir(copyDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
   const accounts: AccountRecord[] = []
   const usedSlugs = new Set<string>()
-  for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
+  /* oxlint-disable no-await-in-loop -- Read seeded accounts in order before assigning stable slugs. */
+  for (const name of names.filter((n) => n.endsWith(".json")).toSorted()) {
     try {
       const srcPath = join(dir, name)
       let loadPath = srcPath
@@ -174,6 +175,7 @@ export async function loadAccountsDir(dir: string, copyDir?: string): Promise<Ac
       // Skip unreadable/non-account JSON files in the directory.
     }
   }
+  /* oxlint-enable no-await-in-loop */
   return accounts
 }
 
@@ -192,10 +194,10 @@ export function serializeAccount(a: AccountRecord): Record<string, unknown> {
   // core fields always win. A plugin-side disable wins over a preserved false.
   if (a.source === "codex-cli") {
     const { tokens: extraTokens, ...outer } = a.extra ?? {}
-    return { ...outer, tokens: { ...((extraTokens as object) ?? {}), ...core } }
+    return { ...outer, tokens: { ...(extraTokens as object | undefined), ...core } }
   }
   const merged: Record<string, unknown> = {
-    ...(a.extra ?? {}),
+    ...a.extra,
     ...core,
     ...(a.source === "siwc" ? { client_id: a.clientID } : {}),
   }

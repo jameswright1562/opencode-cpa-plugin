@@ -141,15 +141,17 @@ test("release versions match their tag and prereleases never use npm latest", ()
 const manifest = {
   name: "opencode-cpa-plugin",
   version: "0.1.0",
-  exports: { ".": "./src/index.ts", "./gui-experimental": "./dist/gui-experimental.cjs" },
+  exports: { ".": "./src/index.ts", "./gui-experimental": "./dist/gui/plugin.toml" },
 }
 const pack = {
   name: manifest.name,
   version: manifest.version,
   filename: "opencode-cpa-plugin-0.1.0.tgz",
-  files: ["src/index.ts", "dist/gui-experimental.cjs", "package.json", "README.md", "LICENSE"].map((path) => ({
-    path,
-  })),
+  files: ["src/index.ts", "dist/gui/plugin.toml", "dist/gui/init.js", "package.json", "README.md", "LICENSE"].map(
+    (path) => ({
+      path,
+    }),
+  ),
 }
 
 test("package reports accept npm 11 arrays and npm 12 package-name maps without skipping validation", () => {
@@ -157,7 +159,7 @@ test("package reports accept npm 11 arrays and npm 12 package-name maps without 
     const packed = readPackReport(JSON.stringify(report))
     expect(packed).toEqual(pack)
     expect(checkPackage(manifest, packed)).toBe(pack.filename)
-    const missingEntry = { ...pack, files: pack.files.filter((file) => file.path !== "dist/gui-experimental.cjs") }
+    const missingEntry = { ...pack, files: pack.files.filter((file) => file.path !== "dist/gui/plugin.toml") }
     const invalid = Array.isArray(report) ? [missingEntry] : { [pack.name]: missingEntry }
     expect(() => checkPackage(manifest, readPackReport(JSON.stringify(invalid)))).toThrow("Missing published entry")
   }
@@ -174,8 +176,10 @@ test("package reports reject empty, multi-package, and malformed JSON structures
 test("release packaging requires every entry point and excludes preview, tests and unrelated data", () => {
   expect(checkPackage(manifest, pack)).toBe(pack.filename)
   expect(() =>
-    checkPackage(manifest, { ...pack, files: pack.files.filter((file) => file.path !== "dist/gui-experimental.cjs") }),
+    checkPackage(manifest, { ...pack, files: pack.files.filter((file) => file.path !== "dist/gui/init.js") }),
   ).toThrow("Missing published entry")
+  const legacy = { ...manifest, exports: { ...manifest.exports, "./gui-experimental": "./dist/gui.cjs" } }
+  expect(() => checkPackage(legacy, pack)).toThrow("The desktop export must point to plugin.toml")
   for (const path of ["dist/preview/index.html", "test/accounts.test.ts", ".env", "accounts/auth.json"])
     expect(() => checkPackage(manifest, { ...pack, files: [...pack.files, { path }] })).toThrow(
       "Unexpected published file",

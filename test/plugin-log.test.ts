@@ -36,7 +36,9 @@ test("ring buffer keeps the newest lines and notifies subscribers", () => {
 
 test("quota check failure logs an error line that does not contain a token", async () => {
   const account = parseAccountFile("unused", auth)
-  globalThis.fetch = (async () => new Response("private-access", { status: 401 })) as unknown as typeof fetch
+  globalThis.fetch = Object.assign(async () => new Response("private-access", { status: 401 }), {
+    preconnect: originalFetch.preconnect,
+  })
   const result = await checkAccountHealth(account, { saveQuota: async () => {} })
   expect(result.quota).toBe("error")
   const log = createPluginLog()

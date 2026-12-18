@@ -9,13 +9,14 @@ export function compareStableVersions(a: string, b: string) {
   if (!stablePattern.test(a) || !stablePattern.test(b)) throw new Error("Expected stable semantic versions")
   const left = a.split(".").map(BigInt)
   const right = b.split(".").map(BigInt)
-  for (let index = 0; index < 3; index++) if (left[index] !== right[index]) return left[index] > right[index] ? 1 : -1
+  for (let index = 0; index < 3; index++)
+    if (left[index] !== right[index]) return (left[index] ?? 0n) > (right[index] ?? 0n) ? 1 : -1
   return 0
 }
 
 export function nextPatchVersion(manifestVersion: string, publishedVersions: string[], tags: string[]) {
   releaseMetadata(manifestVersion, `v${manifestVersion}`)
-  const baseline = manifestVersion.split("-")[0]
+  const baseline = manifestVersion.split("-")[0] ?? manifestVersion
   const versions = [
     baseline,
     ...publishedVersions,
@@ -23,7 +24,7 @@ export function nextPatchVersion(manifestVersion: string, publishedVersions: str
   ]
     .filter((version) => stablePattern.test(version))
     .toSorted(compareStableVersions)
-  const [major, minor, patch] = versions.at(-1)!.split(".")
+  const [major = "0", minor = "0", patch = "0"] = (versions.at(-1) ?? baseline).split(".")
   return `${major}.${minor}.${BigInt(patch) + 1n}`
 }
 

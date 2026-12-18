@@ -53,8 +53,9 @@ Screenshots use synthetic accounts. No real account information is shown.
 
 ## Installation
 
-Requires **OpenCode with the V2 plugin API**. The desktop interface uses
-OpenCode's experimental GUI plugin support; this package is not a standalone app.
+Requires **OpenCode 2.6 or newer** for the desktop UI, which runs on OpenCode’s
+Psychoscript plugin runtime. The server and terminal entry points use the
+OpenCode V2 plugin API.
 
 ```sh
 opencode plugin add opencode-cpa-plugin
@@ -132,7 +133,10 @@ not in `dataDir`. Restart OpenCode after changing server options.
 Open **CPA Usage** from the session panel menu, or use **Open CPA dashboard**
 in the command palette. Scroll inside the panel to reach more accounts, or
 focus it and use Page Down. Use **Settings → CPA accounts** to manage accounts
-and preferences.
+and preferences. **Open CPA logs** in the command palette or `/cpa-logs` in a
+session opens recent CPA events. **Settings → CPA accounts → Restart CPA server**
+restarts the CPA proxy, rescans accounts and models, and restarts its background
+polling. Connected sessions reload CPA data when it finishes.
 
 ### Terminal
 
@@ -230,7 +234,8 @@ other ChatGPT or Codex clients. Cost figures are estimates based on configured
 model prices, not subscription charges or an official billing statement.
 
 Quota readings are stored snapshots, collected in the background and from
-available response headers. Check the snapshot timestamp to see their age.
+available response headers and `response.subscription_usage` stream events.
+Check the snapshot timestamp to see their age.
 Display refresh reloads stored data; it does not change upstream polling.
 
 **Refresh account** checks credentials, fetches current quota and reset times,
@@ -253,9 +258,11 @@ directories. Use **Continue with ChatGPT**, or point `accountsDir` at existing a
 <details>
 <summary>The desktop dashboard or settings page is missing</summary>
 
-Install globally and use an OpenCode build with the V2 experimental GUI plugin
-API. Restart after installation or updates. For a source checkout, build the
-GUI before loading the plugin.
+Use OpenCode Desktop 2.6 or later with the app’s local server selected. Install
+CPA in global OpenCode config and enable it under **Settings → Extensions →
+Plugins** when prompted. The desktop plugin needs the `server-write`
+capability to call CPA’s account, usage, and preferences RPCs. For a source
+checkout, run `bun run build:gui` before reloading the plugin.
 
 </details>
 

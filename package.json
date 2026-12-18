@@ -32,24 +32,25 @@
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./dist/gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
   "files": [
     "src",
-    "dist/gui-experimental.cjs"
+    "dist/gui/init.js",
+    "dist/gui/plugin.toml",
+    "!src/desktop"
   ],
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
-    "typecheck": "tsgo -p tsconfig.json && tsgo -p tsconfig.gui.json",
-    "lint": "oxlint",
+    "typecheck": "tsgo -p tsconfig.json && tsgo -p src/gui && tsgo -p preview && tsgo -p src/desktop && tsgo -p stories",
+    "lint": "oxlint --deny-warnings",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "build:gui": "vite build",
-    "dev:gui": "vite build --watch",
+    "build:gui": "bun run scripts/build-desktop.ts",
     "dev:preview": "vite --config vite.preview.config.ts",
     "build:preview": "vite build --config vite.preview.config.ts",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run build:gui",
@@ -57,28 +58,33 @@
     "prepack": "bun run build:gui",
     "package:check": "npm pack --ignore-scripts --dry-run --json | bun run scripts/check-package.ts",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build"
+    "build-storybook": "storybook build",
+    "test:stories": "storybook tools test run"
   },
   "dependencies": {
-    "@opencode/plugin": "latest"
+    "@opencode/plugin": "2.6.3",
+    "effect": "4.1.0"
   },
   "devDependencies": {
     "@opentui/core": "0.9.18",
     "@opentui/solid": "0.9.18",
+    "@storybook/addon-vitest": "11.0.7",
+    "@storybook/html-vite": "11.0.7",
     "@tsconfig/bun": "1.0.9",
     "@types/bun": "1.4.0",
+    "@types/node": "^22",
     "@typescript/native-preview": "7.0.0-dev.20251207.1",
+    "@vitest/browser-playwright": "latest",
+    "@vitest/coverage-v8": "latest",
     "oxlint": "1.60.0",
+    "playwright": "latest",
     "prettier": "3.6.2",
-    "solid-js": "1.9.15",
+    "solid-js": "1.9.17",
+    "storybook": "11.0.7",
     "typescript": "5.8.2",
     "vite": "7.3.6",
     "vite-plugin-solid": "2.11.10",
-    "vitest": "latest",
-    "@vitest/browser-playwright": "latest",
-    "@vitest/coverage-v8": "latest",
-    "playwright": "latest",
-    "@types/node": "^22"
+    "vitest": "latest"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.9.18",

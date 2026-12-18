@@ -3,21 +3,20 @@ import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Cpa } from "./rpc"
 import { type PreferencesSource, type PreferencesController } from "./preferences"
 import { usePreferences } from "./usePreferences"
-import type { CpaAccount, CpaDataSource, QuotaSnapshot, UsageTotals } from "./cpaData"
+import type { CpaDataSource } from "./cpaData"
 import { useCpaData } from "./useCpaData"
 import { formatTuiSummary } from "./tuiSummary"
 import { openTuiSettings } from "./tuiSettings"
 import type { ManagementSource } from "./managementData"
-import type { PluginLogLine } from "./pluginLog"
 
 export default Plugin.define({
   id: "cpa.tui",
   setup(context) {
     const rpc = () => context.client.rpc(Cpa)
     const loader: CpaDataSource = {
-      accounts: async () => ((await rpc().accounts({})) as unknown as { accounts: CpaAccount[] }).accounts,
-      overview: async (range = "7d") => (await rpc().overview({ range })) as unknown as { total?: UsageTotals },
-      quota: async () => ((await rpc().quota({})) as unknown as { snapshots: QuotaSnapshot[] }).snapshots,
+      accounts: async () => (await rpc().accounts({})).accounts,
+      overview: (range = "7d") => rpc().overview({ range }),
+      quota: async () => (await rpc().quota({})).snapshots,
       refreshAccount: (accountID) => rpc().refreshAccount({ accountID }),
       subscribe: (onChange) => {
         const stopUsage = rpc().events.on("usage.updated", onChange)
@@ -36,14 +35,12 @@ export default Plugin.define({
     }
 
     const management: ManagementSource = {
-      getManagement: async () =>
-        (await rpc().getManagement({})) as unknown as Awaited<ReturnType<ManagementSource["getManagement"]>>,
+      getManagement: () => rpc().getManagement({}),
       updateProvider: (input) => rpc().updateProvider(input),
       importAccount: (input) => rpc().importAccount(input),
       signInChatGpt: () => rpc().signInChatGpt({}),
       removeAccount: (input) => rpc().removeAccount(input),
-      checkAccount: async (input) =>
-        (await rpc().checkAccount(input)) as unknown as Awaited<ReturnType<ManagementSource["checkAccount"]>>,
+      checkAccount: (input) => rpc().checkAccount(input),
     }
 
     function useSummary(preferences: PreferencesController) {
@@ -111,10 +108,13 @@ export default Plugin.define({
           palette: true,
           slash: { name: "cpa-settings" },
           run: () =>
-            void openTuiSettings(context, preferenceSource, loader.accounts, management, async () => {
-              const result = (await rpc().logs({})) as { lines?: PluginLogLine[] }
-              return result.lines ?? []
-            }),
+            void openTuiSettings(
+              context,
+              preferenceSource,
+              loader.accounts,
+              management,
+              async () => (await rpc().logs({})).lines,
+            ),
         },
       ],
     }))

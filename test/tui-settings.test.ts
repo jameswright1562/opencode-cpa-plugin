@@ -66,7 +66,7 @@ test("terminal alias updates trim names and reset preserves account overrides", 
   expect(s.patches).toEqual([{ accounts: { one: { displayName: "Renamed" } } }])
   const reset = setup(["reset"])
   await openTuiSettings(reset.context, reset.source, reset.accounts)
-  expect(reset.patches[0].accounts?.one).toEqual({ displayName: "Personal", hiddenFromDashboard: true })
+  expect(reset.patches[0]?.accounts?.one).toEqual({ displayName: "Personal", hiddenFromDashboard: true })
 })
 
 test("terminal settings catch failed saves without exposing server errors", async () => {

@@ -32,15 +32,10 @@ function model(loader: CpaDataSource) {
 }
 
 test("account mutations arriving during an older poll trigger a fresh follow-up read", async () => {
-  let finish: (value: CpaAccount[]) => void = () => undefined
+  const { promise: firstLoad, resolve: finish } = Promise.withResolvers<CpaAccount[]>()
   let calls = 0
   const loader = source({
-    accounts: () =>
-      ++calls === 1
-        ? new Promise((resolve) => {
-            finish = resolve
-          })
-        : Promise.resolve([]),
+    accounts: () => (++calls === 1 ? firstLoad : Promise.resolve([])),
   })
   const { data, dispose } = model(loader)
   try {
@@ -58,16 +53,17 @@ test("account mutations arriving during an older poll trigger a fresh follow-up 
 
 test("account-wide quotas take precedence over model-specific scans and stale snapshots", () => {
   const accountWide = snapshot("quota/latest/one/", 5)
+  const newestModel = snapshot("quota/latest/two/newer", 3)
   const rows = [
     snapshot("quota/latest/one/model", 20),
     accountWide,
     snapshot("quota/latest/one/", 1),
     snapshot("quota/latest/two/model", 2),
-    snapshot("quota/latest/two/newer", 3),
+    newestModel,
     snapshot("invalid/path", 99),
   ]
-  expect(quotasByAccount(rows)).toEqual({ one: accountWide, two: rows[4] })
-  expect(quotasByAccount(rows.toReversed())).toEqual({ one: accountWide, two: rows[4] })
+  expect(quotasByAccount(rows)).toEqual({ one: accountWide, two: newestModel })
+  expect(quotasByAccount(rows.toReversed())).toEqual({ one: accountWide, two: newestModel })
 })
 
 test("missing quota stays unknown and numeric quota values stay within the meter range", () => {

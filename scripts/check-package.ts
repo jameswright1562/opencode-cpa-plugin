@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs"
+import { posix } from "node:path"
 
 type Manifest = { name: string; version: string; exports: Record<string, string> }
 type PackedPackage = { name: string; version: string; filename: string; files: { path: string }[] }
@@ -30,14 +31,20 @@ export function checkPackage(manifest: Manifest, packed: PackedPackage) {
     throw new Error("Packed package identity mismatch")
   if (!/^[a-z0-9][a-z0-9._-]*\.tgz$/.test(packed.filename)) throw new Error("Unexpected archive filename")
   const files = new Set(packed.files.map((file) => file.path))
-  for (const target of [...Object.values(manifest.exports), "./package.json", "./README.md", "./LICENSE"])
-    if (!files.has(target.replace(/^\.\//, ""))) throw new Error(`Missing published entry: ${target}`)
+  const guiManifest = manifest.exports["./gui-experimental"]?.replace(/^\.\//, "")
+  if (!guiManifest || posix.basename(guiManifest) !== "plugin.toml")
+    throw new Error("The desktop export must point to plugin.toml")
+  const guiEntry = posix.join(posix.dirname(guiManifest), "init.js")
+  const required = new Set([
+    ...Object.values(manifest.exports).map((target) => target.replace(/^\.\//, "")),
+    guiEntry,
+    "package.json",
+    "README.md",
+    "LICENSE",
+  ])
+  for (const file of required) if (!files.has(file)) throw new Error(`Missing published entry: ${file}`)
   for (const file of files)
-    if (
-      !file.startsWith("src/") &&
-      !["dist/gui-experimental.cjs", "package.json", "README.md", "LICENSE"].includes(file)
-    )
-      throw new Error(`Unexpected published file: ${file}`)
+    if (!file.startsWith("src/") && !required.has(file)) throw new Error(`Unexpected published file: ${file}`)
   return packed.filename
 }
 

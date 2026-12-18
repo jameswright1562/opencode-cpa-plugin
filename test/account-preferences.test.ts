@@ -37,8 +37,8 @@ test("sorting uses account aliases and the most-used quota window without mutati
     accounts: { a: { displayName: "Alpha" }, b: { displayName: "Zulu" } },
     accountSort: "name",
   })
-  expect(accountDisplayName(accounts[0], prefs)).toBe("Alpha")
-  expect(visibleAccounts(accounts, prefs, quotas)[0].id).toBe("a")
+  expect(accountDisplayName(accounts[0]!, prefs)).toBe("Alpha")
+  expect(visibleAccounts(accounts, prefs, quotas)[0]?.id).toBe("a")
   expect(visibleAccounts(accounts, { ...prefs, accountSort: "quota" }, quotas).map((a) => a.id)).toEqual([
     "b",
     "a",

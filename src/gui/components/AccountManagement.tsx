@@ -36,7 +36,7 @@ export function useAccountManagement(source: ManagementSource) {
     disposed = true
     version++
   })
-  async function run(action: () => Promise<unknown>, message: string): Promise<boolean> {
+  async function run(action: () => Promise<unknown>, successMessage: string): Promise<boolean> {
     if (busy()) return false
     setBusy(true)
     setError("")
@@ -45,7 +45,7 @@ export function useAccountManagement(source: ManagementSource) {
       await action()
       if (!disposed) {
         await reload()
-        setStatus(message)
+        setStatus(successMessage)
       }
       return true
     } catch (err) {
@@ -74,8 +74,8 @@ export function AccountImportPanel(props: { management: AccountManagementControl
     <section class="cpa-preferences" aria-label="Connect an account">
       <h3>Connect an account</h3>
       <p class="cpa-setting-help cpa-muted">
-        Continue with ChatGPT opens the Codex browser sign-in on this computer. You can also import a CPA, Codex CLI,
-        or token-sharing sign-in JSON file. The original file stays untouched.
+        Continue with ChatGPT opens the Codex browser sign-in on this computer. You can also import a CPA, Codex CLI, or
+        token-sharing sign-in JSON file. The original file stays untouched.
       </p>
       <button
         class="cpa-button"

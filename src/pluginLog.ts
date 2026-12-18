@@ -1,12 +1,9 @@
+import type { CpaRpcOutput } from "./rpc"
+
 export const LOG_CAP = 200
 
-export type PluginLogLevel = "info" | "error"
-
-export type PluginLogLine = {
-  timestamp: number
-  level: PluginLogLevel
-  message: string
-}
+export type PluginLogLine = CpaRpcOutput<"logs">["lines"][number]
+export type PluginLogLevel = PluginLogLine["level"]
 
 const BEARER = /bearer\s+\S+/gi
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g
@@ -32,7 +29,7 @@ export function createPluginLog(cap = LOG_CAP) {
     }
     lines.push(line)
     if (lines.length > cap) lines.splice(0, lines.length - cap)
-    for (const listener of [...listeners]) {
+    for (const listener of listeners) {
       try {
         listener(line)
       } catch {
@@ -50,7 +47,7 @@ export function createPluginLog(cap = LOG_CAP) {
       return append("error", message, secrets)
     },
     recent() {
-      return lines.map((line) => ({ ...line }))
+      return lines.map((line) => Object.assign({}, line))
     },
     subscribe(listener: (line: PluginLogLine) => void) {
       listeners.add(listener)
@@ -62,18 +59,6 @@ export function createPluginLog(cap = LOG_CAP) {
 }
 
 export type PluginLog = ReturnType<typeof createPluginLog>
-
-export function normalizeLogLine(data: unknown): PluginLogLine | undefined {
-  if (!data || typeof data !== "object") return undefined
-  const row = data as Record<string, unknown>
-  const level = row.level === "error" ? "error" : row.level === "info" ? "info" : undefined
-  if (!level || typeof row.message !== "string") return undefined
-  return {
-    timestamp: typeof row.timestamp === "number" ? row.timestamp : Date.now(),
-    level,
-    message: row.message,
-  }
-}
 
 /** `unavailable` is a status, not a failure. Tokens passed in are redacted and never written. */
 export function logQuotaCheck(
