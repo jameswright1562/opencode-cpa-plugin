@@ -55,6 +55,7 @@ export function observeStream(
   const obs: Observed = { status, failed: status >= 400 }
   let buffer = ""
   let settled = false
+  let terminal = false
   const { promise: done, resolve } = Promise.withResolvers<Observed>()
   const finish = () => {
     if (settled) return
@@ -71,6 +72,7 @@ export function observeStream(
       if (!event) return
       const response = jsonObject(event.response)
       if (event.type === "response.completed" || event.type === "response.incomplete") {
+        terminal = true
         if (typeof response?.model === "string" && response.model) obs.responseModel = response.model
         applyUsage(obs, response?.usage ?? event.usage)
       }
@@ -81,24 +83,30 @@ export function observeStream(
       // Partial JSON across chunks is handled by buffering; ignore the rest.
     }
   }
-  const stream = body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (obs.ttftMs === undefined) obs.ttftMs = Date.now() - startedAt
-        buffer += new TextDecoder().decode(chunk, { stream: true })
-        let idx: number
-        while ((idx = buffer.indexOf("\n")) >= 0) {
-          handleLine(buffer.slice(0, idx))
-          buffer = buffer.slice(idx + 1)
-        }
-        controller.enqueue(chunk)
-      },
-      flush() {
-        if (buffer) handleLine(buffer)
-        if (!obs.failed && obs.totalTokens === undefined && status >= 400) obs.failed = true
-        finish()
-      },
-    }),
-  )
-  return { stream, done }
+  const decoder = new TextDecoder()
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (obs.ttftMs === undefined) obs.ttftMs = Date.now() - startedAt
+      buffer += decoder.decode(chunk, { stream: true })
+      let idx: number
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        handleLine(buffer.slice(0, idx))
+        buffer = buffer.slice(idx + 1)
+      }
+      controller.enqueue(chunk)
+    },
+    flush() {
+      buffer += decoder.decode()
+      if (buffer) handleLine(buffer)
+      finish()
+    },
+  })
+  // flush only runs on a clean EOF. Keep pipe cancellation and error propagation intact.
+  void body.pipeTo(writable).catch(() => {
+    if (settled) return
+    // The client can close as soon as it receives response.completed, before EOF.
+    if (!terminal) obs.failed = true
+    finish()
+  })
+  return { stream: readable, done }
 }

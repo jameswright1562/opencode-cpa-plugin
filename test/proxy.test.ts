@@ -9,6 +9,7 @@ import { expect, test } from "bun:test"
 import { parseAccountFile } from "../src/accounts"
 import { createProxyHandler } from "../src/proxy"
 import { createStore, type StorageLike } from "../src/store"
+import { observeStream } from "../src/usage"
 
 function fakeStorage(): StorageLike {
   const map = new Map<string, unknown>()
@@ -68,6 +69,66 @@ test("provider policies block disabled accounts and restricted models before for
     new Request("http://localhost/health", { headers: { authorization: "Bearer local-token" } }),
   )
   expect((await health.json()).authenticated).toBe(true)
+})
+
+test("temporary refresh errors allow retries; a rejected grant disables the account", async () => {
+  const account = fixtureAccount()
+  account.expiresAt = 0
+  const handler = createProxyHandler({
+    getAccount: () => account,
+    store: createStore(fakeStorage()),
+    localToken: "local-token",
+  })
+  const original = globalThis.fetch
+  const replies = [
+    new Response(null, { status: 503 }),
+    Response.json({}),
+    Response.json({ error: "invalid_grant" }, { status: 400 }),
+  ]
+  globalThis.fetch = Object.assign(async () => replies.shift()!, { preconnect: original.preconnect })
+  try {
+    expect((await handler(request("gpt-test"))).status).toBe(503)
+    expect(account.disabled).toBeUndefined()
+    expect((await handler(request("gpt-test"))).status).toBe(503)
+    expect(account.accessToken).toBe("fake-access")
+    expect((await handler(request("gpt-test"))).status).toBe(401)
+    expect(account.disabledByAuth).toBe(true)
+    expect(replies).toHaveLength(0)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test("a client that closes after response.completed still counts as a success", async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode('data: {"type":"response.completed","response":{"usage":{"total_tokens":9}}}\n\n'),
+      )
+    },
+  })
+  const { stream, done } = observeStream(body, 200, Date.now())
+  const reader = stream.getReader()
+  await reader.read()
+  await reader.cancel()
+  expect(await done).toMatchObject({ failed: false, totalTokens: 9 })
+})
+
+test("SSE observation settles after a reader cancellation and a failed upstream", async () => {
+  const cancelled = observeStream(new ReadableStream<Uint8Array>(), 200, Date.now())
+  await cancelled.stream.cancel()
+  expect((await cancelled.done).failed).toBe(true)
+  const failed = observeStream(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("lost stream"))
+      },
+    }),
+    200,
+    Date.now(),
+  )
+  await expect(failed.stream.getReader().read()).rejects.toThrow("lost stream")
+  expect((await failed.done).failed).toBe(true)
 })
 
 async function setup() {

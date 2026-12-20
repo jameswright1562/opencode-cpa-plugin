@@ -1,4 +1,4 @@
-import { refreshAccount, type AccountRecord } from "./accounts"
+import { refreshAccount, RefreshRejected, type AccountRecord } from "./accounts"
 import {
   prepareCodexBody,
   prepareSiwcBody,
@@ -135,26 +135,35 @@ export function createProxyHandler(deps: ProxyDeps) {
         signal: req.signal,
       })
 
+    const refreshFailure = async (err: unknown) => {
+      if (account.removed) return openAIError(404, "CPA account removed", "account_not_found")
+      if (!(err instanceof RefreshRejected)) {
+        await record(account, { model, stream: isStream, sessionID, reasoningEffort }, 503, startedAt)
+        return openAIError(503, "CPA token refresh unavailable. Try again.", "refresh_unavailable")
+      }
+      account.disabled = err.message
+      account.disabledByAuth = true
+      await record(account, { model, stream: isStream, sessionID, reasoningEffort }, 401, startedAt)
+      return openAIError(401, `CPA account ${account.email} authentication failed`, "authentication_failed")
+    }
     let token: string
     try {
       token = await refreshAccount(account)
     } catch (err) {
-      account.disabled = err instanceof Error ? err.message : "refresh failed"
-      account.disabledByAuth = true
-      await record(account, { model, stream: isStream, sessionID, reasoningEffort }, 401, startedAt)
-      return openAIError(401, `CPA account ${account.email} authentication failed`, "authentication_failed")
+      return refreshFailure(err)
     }
 
     let upstream: Response
     try {
       upstream = await forward(token)
       if (upstream.status === 401) {
+        await upstream.body?.cancel().catch(() => undefined)
         try {
           token = await refreshAccount(account, true)
-          upstream = await forward(token)
-        } catch {
-          // fall through with the original 401 response
+        } catch (err) {
+          return refreshFailure(err)
         }
+        upstream = await forward(token)
       }
     } catch (err) {
       deps.log?.error(`Proxy upstream failed for ${account.email} ${subpath}: request failed`, [
@@ -162,6 +171,12 @@ export function createProxyHandler(deps: ProxyDeps) {
         account.refreshToken,
         deps.localToken,
       ])
+      await record(
+        account,
+        { model, stream: isStream, sessionID, reasoningEffort },
+        req.signal.aborted ? 499 : 502,
+        startedAt,
+      )
       throw err
     }
     if (upstream.status >= 400)

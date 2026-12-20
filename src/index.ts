@@ -157,11 +157,10 @@ export default Plugin.define({
       } catch (err) {
         console.log(`[cpa] discovery failed for ${account.slug}: ${err instanceof Error ? err.message : String(err)}`)
       }
-      const cached = await store.modelsFor(account.id)
-      if (cached.length > 0) {
-        const models = cached.map((id) => ({ id, efforts: [] }))
+      const models = catalogs.get(account.id) ?? (await store.modelsDetail(account.id))
+      if (models.length > 0) {
         catalogs.set(account.id, models)
-        account.models = cached
+        account.models = models.map((model) => model.id)
         return models
       }
       catalogs.set(account.id, FALLBACK_MODELS)
@@ -185,16 +184,34 @@ export default Plugin.define({
     }
     /* oxlint-enable no-await-in-loop */
 
+    function providerFingerprint() {
+      return JSON.stringify(
+        accounts.map((account) => [
+          account.id,
+          account.slug,
+          account.email,
+          account.planType,
+          account.disabled,
+          providerSettings.get(account.id),
+          catalogs.get(account.id),
+        ]),
+      )
+    }
+
     async function reloadProviders() {
       providerSettings = new Map(
         (await accountManager.getProviders()).providers.map((provider) => [provider.accountID, provider]),
       )
+      const next = providerFingerprint()
+      if (next === publishedProviders) return
       await ctx.provider.reload()
+      publishedProviders = next
     }
 
     let providerSettings = new Map(
       (await accountManager.getProviders()).providers.map((provider) => [provider.accountID, provider]),
     )
+    let publishedProviders = providerFingerprint()
     await ctx.provider.transform((editor) => {
       for (const account of accounts) {
         if (account.disabled) continue
@@ -230,6 +247,7 @@ export default Plugin.define({
     })
 
     await ctx.session.hook("retry", (event) => {
+      if (!event.model.providerID.startsWith("cpa-")) return
       if (event.error.status === 429 || NON_RETRYABLE.some((code) => event.error.message.includes(code))) {
         event.decision = { retry: false }
       }
@@ -603,7 +621,23 @@ export default Plugin.define({
         pending.add(task)
         void task.finally(() => pending.delete(task))
       }
-      timers.push(setInterval(() => runBackground(syncAccounts), 10_000))
+      timers.push(
+        setInterval(() => {
+          if (disposed) return
+          if (!service.owned()) {
+            try {
+              const recovery = service.recover()
+              if (recovery) {
+                void recovery.catch(() => pluginLog.error("CPA proxy recovery failed"))
+                return
+              }
+            } catch {
+              pluginLog.error("Could not claim the CPA listener")
+            }
+          }
+          runBackground(syncAccounts)
+        }, 10_000),
+      )
       if (!service.owned()) {
         // Adopter: the owner instance discovers catalogs into KV; mirror them here.
         timers.push(
@@ -617,7 +651,7 @@ export default Plugin.define({
                   for (const account of accounts) {
                     if (disposed) return
                     const detail = await store.modelsDetail(account.id)
-                    if (detail.length > 0 && detail.map((m) => m.id).join() !== account.models.join()) {
+                    if (detail.length > 0 && JSON.stringify(detail) !== JSON.stringify(catalogs.get(account.id))) {
                       catalogs.set(account.id, detail)
                       account.models = detail.map((m) => m.id)
                       changed = true

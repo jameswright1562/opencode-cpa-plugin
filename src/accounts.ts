@@ -221,6 +221,8 @@ export async function writeJSONAtomic(path: string, value: unknown) {
 
 type TokenResponse = { access_token: string; refresh_token?: string; id_token?: string; expires_in?: number }
 
+export class RefreshRejected extends Error {}
+
 /** Single-flight refresh; persists rotated tokens before returning the new access token. */
 export function refreshAccount(a: AccountRecord, force = false): Promise<string> {
   if (a.removed) return Promise.reject(new Error("Account removed"))
@@ -240,8 +242,17 @@ export function refreshAccount(a: AccountRecord, force = false): Promise<string>
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body,
     })
-    if (!res.ok) throw new Error(`token refresh failed (${res.status})`)
+    if (!res.ok) {
+      const message = `token refresh failed (${res.status})`
+      const reason = res.status === 400 ? await res.json().catch(() => undefined) : undefined
+      if (res.status === 401 || res.status === 403 || reason?.error === "invalid_grant") {
+        throw new RefreshRejected(message)
+      }
+      throw new Error(message)
+    }
     const tokens = (await res.json()) as TokenResponse
+    if (!tokens?.access_token || typeof tokens.access_token !== "string")
+      throw new Error("Missing refreshed access token")
     a.accessToken = tokens.access_token
     if (tokens.refresh_token) a.refreshToken = tokens.refresh_token
     if (tokens.id_token) a.idToken = tokens.id_token

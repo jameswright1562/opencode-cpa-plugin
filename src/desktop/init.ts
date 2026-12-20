@@ -384,13 +384,17 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   ctx.AddSettingsPage({
     id: "cpa",
     title: "CPA accounts",
-    icon: "settings",
+    icon: "settings-gear",
     render: (view) =>
       view.Memo("settings", changed.Version(), () =>
         views.settings(view, data, actions, editors, selected, selectedModels),
       ),
   })
-  ctx.AddTitlebarItem({ id: "status", show: () => ({ label: "CPA accounts", icon: "settings" }), run: openSettings })
+  ctx.AddTitlebarItem({
+    id: "status",
+    show: () => ({ label: "", title: "CPA accounts", icon: "settings-gear" }),
+    run: openSettings,
+  })
   ctx.AddComposerPill({
     id: "accounts",
     show: () => {

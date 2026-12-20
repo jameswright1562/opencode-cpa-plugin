@@ -38,24 +38,65 @@ export function createCpaServer(options: Options) {
     })
   }
 
-  async function start() {
+  function claimListener() {
+    if (stopped || ownsProxy) return false
     try {
       server = listen()
       ownsProxy = true
-    } catch {
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error
+      return false
+    }
+  }
+
+  async function start() {
+    // On a hot reload the previous listener may close between bind and /health.
+    // Retry that race only. A response from a different service must fail closed.
+    const deadline = AbortSignal.timeout(5_000)
+    /* oxlint-disable no-await-in-loop -- Each attempt waits for the previous listener to drain. */
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (stopped) throw new Error("CPA server is stopping.")
+      if (ownsProxy || claimListener()) return
       const response = await fetch(`http://127.0.0.1:${options.port}/health`, {
         headers: { authorization: `Bearer ${options.localToken}` },
-        signal: AbortSignal.timeout(5_000),
+        signal: deadline,
+        keepalive: false,
+        redirect: "error",
       }).catch(() => undefined)
       const health = jsonObject(await response?.json().catch(() => undefined))
-      if (!response?.ok || health?.plugin !== "cpa" || health.authenticated !== true)
-        throw new Error(`CPA port ${options.port} is already used by another service or configuration.`)
+      if (response?.ok && health?.plugin === "cpa" && health.authenticated === true) return
+      if (response || deadline.aborted || attempt === 2) break
+      await Bun.sleep(50 * (attempt + 1))
     }
+    /* oxlint-enable no-await-in-loop */
+    throw new Error(`CPA port ${options.port} is already used by another service or configuration.`)
   }
 
   function startBackground() {
     if (stopped) throw new Error("CPA server is stopping.")
     cleanup = options.startBackground()
+  }
+
+  // Bind atomically: only one surviving workspace can take over a released port.
+  // Called outside the background work queue so cleanup never waits on itself.
+  function recover() {
+    if (restartFlight || !claimListener()) return
+    restartFlight = promote().finally(() => {
+      restartFlight = undefined
+    })
+    return restartFlight
+  }
+
+  async function promote() {
+    await cleanup?.()
+    cleanup = undefined
+    if (stopped) return
+    try {
+      await options.reloadAccounts()
+    } finally {
+      if (!stopped) startBackground()
+    }
   }
 
   function restart(): Promise<void> {
@@ -64,6 +105,7 @@ export function createCpaServer(options: Options) {
     restartFlight = (async () => {
       options.assertRestartAllowed?.()
       if (!ownsProxy) {
+        if (claimListener()) return promote()
         const response = await fetch(`http://127.0.0.1:${options.port}/restart`, {
           method: "POST",
           headers: { authorization: `Bearer ${options.localToken}` },
@@ -84,8 +126,10 @@ export function createCpaServer(options: Options) {
         void previous.stop(false).finally(() => draining.delete(previous))
       }
       server = undefined
+      ownsProxy = false
       try {
         server = listen()
+        ownsProxy = true
         await options.reloadAccounts()
       } finally {
         if (!stopped) startBackground()
@@ -103,8 +147,9 @@ export function createCpaServer(options: Options) {
     cleanup = undefined
     await Promise.all([server, ...draining].map((listener) => listener?.stop(true)))
     server = undefined
+    ownsProxy = false
     draining.clear()
   }
 
-  return { start, startBackground, restart, stop, owned: () => ownsProxy }
+  return { start, startBackground, recover, restart, stop, owned: () => ownsProxy }
 }

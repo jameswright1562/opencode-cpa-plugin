@@ -87,6 +87,82 @@ test("an adopted CPA instance forwards an authenticated restart to its owner", a
   }
 })
 
+test("one survivor takes over a closed listener via recovery or manual restart", async () => {
+  async function scenario(manual: boolean) {
+    const port = unusedPort()
+    let backgrounds = 0
+    const create = () =>
+      createCpaServer({
+        port,
+        localToken: "shared-test-only",
+        fetch: async () => Response.json({ plugin: "cpa", authenticated: true }),
+        startBackground: () => {
+          backgrounds++
+          return async () => {
+            backgrounds--
+          }
+        },
+        reloadAccounts: async () => {},
+      })
+    const owner = create(),
+      adopter = create(),
+      other = create()
+    try {
+      await owner.start()
+      await Promise.all([adopter.start(), other.start()])
+      adopter.startBackground()
+      expect(adopter.recover()).toBeUndefined()
+      await owner.stop()
+      await (manual ? adopter.restart() : adopter.recover())
+      expect(adopter.owned()).toBe(true)
+      expect(other.recover()).toBeUndefined()
+      expect(other.owned()).toBe(false)
+      expect(backgrounds).toBe(1)
+      expect((await fetch(`http://127.0.0.1:${port}/health`)).ok).toBe(true)
+    } finally {
+      await Promise.all([owner.stop(), adopter.stop(), other.stop()])
+    }
+    expect(backgrounds).toBe(0)
+    expect(adopter.recover()).toBeUndefined()
+  }
+  await scenario(false)
+  await scenario(true)
+})
+
+test("reload recovers a listener closed during adoption and refuses a different token", async () => {
+  const port = unusedPort()
+  const options = {
+    port,
+    localToken: "example",
+    fetch: async () => new Response(),
+    startBackground: () => async () => {},
+    reloadAccounts: async () => {},
+  }
+  const service = createCpaServer(options)
+  const previous = Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    fetch: () => Response.json({ plugin: "cpa", authenticated: false }),
+  })
+  const original = globalThis.fetch
+  try {
+    await expect(service.start()).rejects.toThrow("already used")
+    globalThis.fetch = Object.assign(
+      async () => {
+        await previous.stop(true)
+        throw new Error("connection reset")
+      },
+      { preconnect: original.preconnect },
+    )
+    await service.start()
+    expect(service.owned()).toBe(true)
+  } finally {
+    globalThis.fetch = original
+    await service.stop()
+    await previous.stop(true)
+  }
+})
+
 test("CPA preserves restart errors and supports a later successful retry", async () => {
   const port = unusedPort()
   let fail = true

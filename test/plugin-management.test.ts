@@ -94,6 +94,8 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
 
     const storage = memoryStorage()
     let providers: ProviderEntry[] = []
+    let reloads = 0
+    const hooks = new Map<string, (event: unknown) => void>()
     let providerTransform: ((editor: ProviderEditor) => unknown) | undefined
     const transformViolations: string[] = []
     const runProviderTransform = () => {
@@ -119,12 +121,18 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
           providerTransform = callback
           runProviderTransform()
         },
-        reload: async () => runProviderTransform(),
+        reload: async () => {
+          reloads++
+          runProviderTransform()
+        },
       },
       model: {
         transform: (callback: (editor: { list(id: string): unknown[] }) => unknown) => callback({ list: () => [] }),
       },
-      session: { hook: async () => {}, prompt: async () => {} },
+      session: {
+        hook: async (name: string, fn: (event: unknown) => void) => hooks.set(name, fn),
+        prompt: async () => {},
+      },
       tool: {
         transform: (callback: (editor: { namespace(value: unknown): void; add(tool: AgentTool): void }) => unknown) =>
           callback({
@@ -163,6 +171,20 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
       })) as CpaRpcOutput<M>
     }
     expect(transformViolations).toEqual([])
+    const retry = hooks.get("retry")
+    assert(retry)
+    for (const providerID of ["anthropic", "openai", "cpa-first"]) {
+      const event = {
+        model: { providerID },
+        error: { status: 429, message: "rate_limit_reached" },
+        decision: { retry: true, delay: 500 },
+      }
+      retry(event)
+      expect(event.decision.retry).toBe(providerID !== "cpa-first")
+      if (providerID !== "cpa-first") expect(event.decision.delay).toBe(500)
+    }
+    await rpc("updateProvider", { accountID: "one", enabled: true })
+    expect(reloads).toBe(0)
     expect(providers).toHaveLength(1)
     expect(providers[0]?.info.id).toBe("cpa-first")
     expect(providers[0]?.info.package).toBe("@opencode/ai/providers/openai/responses")
@@ -173,6 +195,7 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
     ])
 
     await rpc("updateProvider", { accountID: "one", name: "Work account", models: ["gpt-small"] })
+    expect(reloads).toBe(1)
     expect(providers[0]?.info.name).toBe("Work account")
     expect(providers[0]?.models.map((model) => model.id)).toEqual(["gpt-small"])
     await rpc("updateProvider", { accountID: "one", enabled: false })
