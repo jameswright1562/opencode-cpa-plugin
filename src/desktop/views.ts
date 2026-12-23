@@ -1,7 +1,7 @@
 import type { CpaAccount, QuotaSnapshot, QuotaWindow, UsageTotals } from "../cpaData"
 import type { CpaPreferences, PreferencesPatch } from "../preferences"
 import { accountDisplayName, usagePeriodLabel, visibleAccounts } from "../accountPreferences"
-import { formatReset, quotaLabel, quotaPercent } from "../quota"
+import { formatReset, quotaLabel, quotaPercent, resetExpiryLines, resetsLabel } from "../quota"
 
 import type { PluginLogLine } from "../pluginLog"
 import type { ProviderSettings } from "../managementTypes"
@@ -137,6 +137,8 @@ export function createDesktopViews(ui: DesktopUi) {
       ),
       !!account.disabled && ui.text(account.disabled, muted),
       ...(windows.length ? windows.map((entry) => quota(entry, data)) : [ui.text("Quota data unavailable", muted)]),
+      !!resetsLabel(snapshot?.availableResets) && ui.text(resetsLabel(snapshot?.availableResets)!, { weight: "medium" }),
+      ...resetExpiryLines(snapshot?.resetCredits, data.now).map((line) => ui.text(line, muted)),
       prefs.modelList !== "hidden" &&
         ui.col({ gap: 4 }, [
           button(

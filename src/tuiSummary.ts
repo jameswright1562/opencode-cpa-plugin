@@ -1,6 +1,6 @@
 import type { CpaAccount, QuotaSnapshot, UsageTotals } from "./cpaData"
 import type { CpaPreferences } from "./preferences"
-import { formatReset, quotaLabel } from "./quota"
+import { formatReset, quotaLabel, resetExpiryLines, resetsLabel } from "./quota"
 import { displayedQuotaPercent } from "./quotaDisplay"
 import { accountDisplayName, visibleAccounts, usagePeriodLabel } from "./accountPreferences"
 import { quotaPercent } from "./quota"
@@ -49,6 +49,9 @@ export function formatTuiSummary(input: {
             : ""
       lines.push(`  ${quotaLabel(window.name)}: ${value}${severity} · ${formatReset(window.resetsAt, input.now)}`)
     }
+    const resets = resetsLabel(input.quotas[account.id]?.availableResets)
+    if (resets) lines.push(`  ${resets}`)
+    for (const line of resetExpiryLines(input.quotas[account.id]?.resetCredits, input.now)) lines.push(`    ${line}`)
     if (input.preferences.modelList !== "hidden")
       lines.push(
         `  Models: ${input.preferences.modelList === "collapsed" ? (account.providerModels ?? account.models).length : (account.providerModels ?? account.models).length ? (account.providerModels ?? account.models).join(", ") : "none exposed"}`,

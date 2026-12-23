@@ -153,6 +153,17 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
 
   async function saveQuota(accountID: string, model: string | undefined, snap: QuotaSnapshot) {
     const segment = model ?? ""
+    // Response-header snapshots carry no reset count; keep the last one the usage endpoint reported
+    // until the next poll replaces it, rather than blanking it on every proxied request.
+    if (snap.availableResets === undefined && model === undefined) {
+      const previous = (await storage.get(`quota/latest/${accountID}/`)) as QuotaSnapshot | undefined
+      if (previous?.availableResets !== undefined)
+        snap = {
+          ...snap,
+          availableResets: previous.availableResets,
+          ...(previous.resetCredits ? { resetCredits: previous.resetCredits } : {}),
+        }
+    }
     await storage.set(`quota/latest/${accountID}/${segment}`, snap)
     await storage.set(`quota/${accountID}/${segment}/${tsKey(snap.ts)}`, snap)
   }

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { accountDisplayName, visibleAccounts } from "../src/accountPreferences"
 import { DEFAULT_PREFERENCES, mergePreferences } from "../src/preferences"
 import { displayedQuotaPercent } from "../src/quotaDisplay"
+import { resetExpiryLines, resetsLabel } from "../src/quota"
 import { formatTuiSummary } from "../src/tuiSummary"
 import type { CpaAccount, QuotaSnapshot } from "../src/cpaData"
 
@@ -96,4 +97,33 @@ test("terminal partial failures and unknown quotas never fabricate zero usage", 
   expect(text).toContain("Quota unavailable")
   expect(text).toContain("unavailable requests")
   expect(text).not.toContain("0%")
+})
+
+test("reset counts read as a plain label, and the terminal summary shows them", () => {
+  expect(resetsLabel(undefined)).toBeUndefined()
+  expect(resetsLabel(-1)).toBeUndefined()
+  expect(resetsLabel(0)).toBe("0 resets available")
+  expect(resetsLabel(1)).toBe("1 reset available")
+  expect(resetsLabel(3)).toBe("3 resets available")
+  const text = formatTuiSummary({
+    accounts,
+    quotas: { ...quotas, a: { ...quotas.a!, availableResets: 2 } },
+    loading: false,
+    errors: [],
+    preferences: DEFAULT_PREFERENCES,
+    now: 100,
+  })
+  expect(text).toContain("2 resets available")
+  expect(text.match(/resets available/g)).toHaveLength(1)
+})
+
+test("reset expiry lines list the soonest first, and skip credits with no known expiry", () => {
+  const now = 1_000_000
+  expect(
+    resetExpiryLines(
+      [{ title: "Weekly", expiresAt: now + 3 * 60 * 60_000 + 5 * 60_000 }, { noExpiry: true }, {}, { expiresAt: now - 1 }],
+      now,
+    ),
+  ).toEqual(["Weekly · Expires in 3h 5m", "No expiry", "Expired"])
+  expect(resetExpiryLines(undefined, now)).toEqual([])
 })

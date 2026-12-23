@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createAccountManager, checkAccountHealth } from "../src/accountManagement"
+import { parseResetCredits } from "../src/codex"
 import { loadAccountsDir, parseAccountFile, refreshAccount, serializeAccount } from "../src/accounts"
 import type { QuotaSnapshot } from "../src/store"
 
@@ -153,6 +154,7 @@ test("on-demand check saves live quota/reset windows without returning credentia
     async () =>
       Response.json({
         plan_type: "plus",
+        rate_limit_reset_credits: { available_count: 2 },
         rate_limit: {
           primary_window: { used_percent: 37, reset_at: 1_900_000_000 },
           secondary_window: { used_percent: 18, reset_at: 1_900_100_000 },
@@ -169,6 +171,7 @@ test("on-demand check saves live quota/reset windows without returning credentia
   expect(result.credentials).toBe("valid")
   expect(result.quota).toBe("updated")
   expect(saved?.windows[0]).toEqual({ name: "primary", usedPercent: 37, resetsAt: 1_900_000_000_000 })
+  expect(saved?.availableResets).toBe(2)
   expect(result.snapshot).toEqual(saved)
   expect(JSON.stringify(result)).not.toContain("private-access")
   expect(JSON.stringify(result)).not.toContain("private-refresh")
@@ -327,4 +330,23 @@ test("chatgpt plan sign-in saves a local account and skips the codex quota endpo
   expect(health.quota).toBe("unavailable")
   expect(health.message).toContain("token totals")
   expect(JSON.stringify(health)).not.toContain("plan-access")
+})
+
+test("reset credits keep only available records with a usable expiry, soonest first", () => {
+  const credits = parseResetCredits({
+    credits: [
+      { status: "available", title: "  Weekly  ", expires_at: "2030-01-02T00:00:00Z" },
+      { status: "available", expires_at: null },
+      { status: "available", expires_at: "2030-01-01T00:00:00Z" },
+      { status: "redeemed", expires_at: "2030-01-01T00:00:00Z" },
+      { status: "available", expires_at: "not a date" },
+      { status: "available" },
+    ],
+  })
+  expect(credits).toEqual([
+    { title: undefined, expiresAt: Date.parse("2030-01-01T00:00:00Z") },
+    { title: "Weekly", expiresAt: Date.parse("2030-01-02T00:00:00Z") },
+    { title: undefined, noExpiry: true },
+  ])
+  expect(parseResetCredits(undefined)).toEqual([])
 })

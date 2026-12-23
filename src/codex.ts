@@ -5,6 +5,7 @@ import type { QuotaSnapshot } from "./store"
 export const UPSTREAM_BASE = "https://chatgpt.com/backend-api/codex"
 export const RESPONSES_BASE = "https://api.openai.com/v1"
 export const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+export const WHAM_RESET_CREDITS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
 const CLIENT_VERSION = "1.0.0"
 const CODEX_DROP = [
   "generate",
@@ -219,6 +220,41 @@ export function setWhamStatusNote(note?: (status: number, email: string) => void
   whamStatusNote = note
 }
 
+type ResetCredit = NonNullable<QuotaSnapshot["resetCredits"]>[number]
+
+/**
+ * Only `status === "available"` records count. `expires_at: null` is an explicit no-expiry; a missing or
+ * unparseable value leaves the expiry unknown and the record out, so nothing invents a countdown.
+ * Soonest expiry first, no-expiry last.
+ */
+export function parseResetCredits(payload: unknown): ResetCredit[] {
+  const raw = jsonObject(payload)?.credits
+  if (!Array.isArray(raw)) return []
+  const credits: ResetCredit[] = []
+  for (const item of raw) {
+    const record = jsonObject(item)
+    if (!record || record.status !== "available") continue
+    const title = typeof record.title === "string" && record.title.trim() ? record.title.trim().slice(0, 80) : undefined
+    if (record.expires_at === null) credits.push({ title, noExpiry: true })
+    else if (typeof record.expires_at === "string" && Number.isFinite(Date.parse(record.expires_at)))
+      credits.push({ title, expiresAt: Date.parse(record.expires_at) })
+  }
+  return credits.toSorted((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity))
+}
+
+async function fetchResetCredits(account: AccountRecord, token: string): Promise<ResetCredit[] | undefined> {
+  try {
+    const res = await fetch(WHAM_RESET_CREDITS_URL, {
+      headers: upstreamHeaders(account, token),
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) return undefined
+    return parseResetCredits(await res.json())
+  } catch {
+    return undefined
+  }
+}
+
 /** GET /wham/usage -> quota snapshot + per-model availability (shape verified in spike). */
 export async function fetchWhamUsage(
   account: AccountRecord,
@@ -252,7 +288,12 @@ export async function fetchWhamUsage(
     }
   }
   const planType = typeof data?.plan_type === "string" ? data.plan_type : undefined
-  const snapshot = { ts: Date.now(), planType, windows }
+  // Banked rate-limit resets the account can still redeem; absent when the field is missing or malformed.
+  const resetCount = jsonNumber(jsonObject(data?.rate_limit_reset_credits)?.available_count)
+  const availableResets = resetCount !== undefined && Number.isInteger(resetCount) && resetCount >= 0 ? resetCount : undefined
+  // Expiry per banked reset is a separate, best-effort call; the count above stays when it fails.
+  const resetCredits = availableResets ? await fetchResetCredits(account, token) : undefined
+  const snapshot = { ts: Date.now(), planType, availableResets, resetCredits, windows }
   if (!windows.some((item) => item.usedPercent !== undefined || item.resetsAt !== undefined)) return undefined
   return {
     snapshot,

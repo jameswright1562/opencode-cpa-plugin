@@ -1,5 +1,5 @@
 import { For, Show, type JSX } from "solid-js"
-import { quotaLabel, quotaPercent } from "../../quota"
+import { quotaLabel, quotaPercent, resetExpiryLines, resetsLabel } from "../../quota"
 import type { CpaAccount, QuotaSnapshot } from "../../cpaData"
 import { QuotaBar } from "./QuotaBar"
 import type { CpaPreferences } from "../../preferences"
@@ -74,6 +74,16 @@ export function AccountCard(props: {
           </For>
         </Show>
       </div>
+      <Show when={resetsLabel(props.quota?.availableResets)}>
+        {(label) => (
+          <div class="cpa-resets">
+            <p>{label()}</p>
+            <For each={resetExpiryLines(props.quota?.resetCredits, props.now)}>
+              {(line) => <p class="cpa-muted">{line}</p>}
+            </For>
+          </div>
+        )}
+      </Show>
 
       <ModelList
         models={props.account.providerModels ?? props.account.models}

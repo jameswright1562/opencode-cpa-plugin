@@ -41,7 +41,7 @@ const sameModels = (left: string[], right: string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index])
 
 module.exports = plugin.defineWindow((ctx: WindowContext) => {
-  const { Server, Layout, Dialog } = ctx.services
+  const { Server, Layout, Dialog, Sessions } = ctx.services
   const changed = ctx.CreateSignal()
   const views = createDesktopViews(ui)
   const editors = {
@@ -395,20 +395,31 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     show: () => ({ label: "", title: "CPA accounts", icon: "settings-gear" }),
     run: openSettings,
   })
-  ctx.AddComposerPill({
+  // The pill belongs to a session whose model runs through a CPA account (`cpa-<slug>`), so it stays
+  // off every other session's composer. Clicking it opens that session's CPA usage panel.
+  const usesCpa = (sessionId: string) => Sessions.Get(sessionId)?.providerId?.startsWith("cpa-") === true
+  const pill = ctx.AddComposerPill({
     id: "accounts",
-    show: () => {
+    show: (props) => {
       changed.Version()
+      if (!usesCpa(props.sessionId)) return null
       const count = data.accounts?.filter((account) => !account.disabled).length
       return count === undefined
         ? undefined
         : {
             label: `${count} CPA ${count === 1 ? "account" : "accounts"}`,
-            title: "CPA accounts",
+            title: "Open CPA usage",
             tone: count === 0 ? "danger" : undefined,
           }
     },
-    run: openSettings,
+    run: (props) => Layout.OpenPanel("main", { sessionId: props.sessionId }),
+  })
+  // `show` is only re-called on request, so a model switch has to ask for it.
+  const seenProvider = new Map<string, string | undefined>()
+  Sessions.Changed.Connect((session) => {
+    if (seenProvider.has(session.id) && seenProvider.get(session.id) === session.providerId) return
+    seenProvider.set(session.id, session.providerId)
+    pill.Refresh()
   })
 
   for (const name of ["account.updated", "usage.updated", "preferences.updated"])

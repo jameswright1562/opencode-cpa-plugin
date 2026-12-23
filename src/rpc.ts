@@ -19,7 +19,14 @@ const Preferences = strict(PreferencesSchema)
 const NotFound = { not_found: strict(AccountID) }
 
 const QuotaWindow = Schema.Struct({ name: text, usedPercent: optionalNumber, resetsAt: optionalNumber })
-const quotaFields = { ts: number, planType: optionalText, windows: list(QuotaWindow) }
+const ResetCredit = Schema.Struct({ title: optionalText, expiresAt: optionalNumber, noExpiry: optionalBoolean })
+const quotaFields = {
+  ts: number,
+  planType: optionalText,
+  availableResets: optionalNumber,
+  resetCredits: Schema.optional(list(ResetCredit)),
+  windows: list(QuotaWindow),
+}
 const Quota = Schema.Struct(quotaFields)
 const Snapshots = strict(Schema.Struct({ snapshots: list(Schema.Struct({ key: text, ...quotaFields })) }))
 const Account = Schema.Struct({

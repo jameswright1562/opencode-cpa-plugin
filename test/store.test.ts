@@ -83,3 +83,14 @@ test("reporting periods include exactly 1, 7 and 30 calendar days in the configu
     clock.mockRestore()
   }
 })
+
+test("a header-only quota snapshot keeps the last reported reset count", async () => {
+  const store = createStore(fakeStorage(), { timeZone: "UTC" })
+  await store.saveQuota("a", undefined, { ts: 1, availableResets: 3, windows: [] })
+  await store.saveQuota("a", undefined, { ts: 2, windows: [{ name: "primary", usedPercent: 5 }] })
+  const [latest] = await store.latestQuota("a")
+  expect(latest?.availableResets).toBe(3)
+  expect(latest?.ts).toBe(2)
+  await store.saveQuota("a", undefined, { ts: 3, availableResets: 0, windows: [] })
+  expect((await store.latestQuota("a"))[0]?.availableResets).toBe(0)
+})
