@@ -121,7 +121,12 @@ test("reset expiry lines list the soonest first, and skip credits with no known 
   const now = 1_000_000
   expect(
     resetExpiryLines(
-      [{ title: "Weekly", expiresAt: now + 3 * 60 * 60_000 + 5 * 60_000 }, { noExpiry: true }, {}, { expiresAt: now - 1 }],
+      [
+        { title: "Weekly", expiresAt: now + 3 * 60 * 60_000 + 5 * 60_000 },
+        { noExpiry: true },
+        {},
+        { expiresAt: now - 1 },
+      ],
       now,
     ),
   ).toEqual(["Weekly · Expires in 3h 5m", "No expiry", "Expired"])

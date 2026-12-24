@@ -290,7 +290,8 @@ export async function fetchWhamUsage(
   const planType = typeof data?.plan_type === "string" ? data.plan_type : undefined
   // Banked rate-limit resets the account can still redeem; absent when the field is missing or malformed.
   const resetCount = jsonNumber(jsonObject(data?.rate_limit_reset_credits)?.available_count)
-  const availableResets = resetCount !== undefined && Number.isInteger(resetCount) && resetCount >= 0 ? resetCount : undefined
+  const availableResets =
+    resetCount !== undefined && Number.isInteger(resetCount) && resetCount >= 0 ? resetCount : undefined
   // Expiry per banked reset is a separate, best-effort call; the count above stays when it fails.
   const resetCredits = availableResets ? await fetchResetCredits(account, token) : undefined
   const snapshot = { ts: Date.now(), planType, availableResets, resetCredits, windows }

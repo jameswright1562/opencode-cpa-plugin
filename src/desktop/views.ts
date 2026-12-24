@@ -137,7 +137,8 @@ export function createDesktopViews(ui: DesktopUi) {
       ),
       !!account.disabled && ui.text(account.disabled, muted),
       ...(windows.length ? windows.map((entry) => quota(entry, data)) : [ui.text("Quota data unavailable", muted)]),
-      !!resetsLabel(snapshot?.availableResets) && ui.text(resetsLabel(snapshot?.availableResets)!, { weight: "medium" }),
+      !!resetsLabel(snapshot?.availableResets) &&
+        ui.text(resetsLabel(snapshot?.availableResets)!, { weight: "medium" }),
       ...resetExpiryLines(snapshot?.resetCredits, data.now).map((line) => ui.text(line, muted)),
       prefs.modelList !== "hidden" &&
         ui.col({ gap: 4 }, [
