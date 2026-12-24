@@ -166,6 +166,20 @@ reset-due, or refresh-failed accounts. Without a model filter, it recommends an
 account and lists available models rather than choosing a model arbitrarily.
 It does not spawn subagents, reserve quota, or switch accounts automatically.
 
+### OpenCode Quota
+
+With [OpenCode Quota](https://github.com/slkiser/opencode-quota) installed, CPA
+shares each enabled account's 5-hour and weekly quota with it. The rows appear
+under **CPA** in its sidebar, status line and toasts, with no setup. Accounts are
+named by the slug in their provider ID, and email addresses are not shared. Slugs
+come from the account email, so they can still identify you in quota exports.
+
+To hide them, turn the source off in OpenCode Quota's `settings.jsonc`:
+
+```json
+{ "providers": { "off": ["ext-cpa"] } }
+```
+
 ## Shared settings
 
 Desktop and terminal views connected to the **same OpenCode server** share one

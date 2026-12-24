@@ -19,6 +19,7 @@ import { Cpa, type CpaRpcEvent } from "./rpc"
 import { createStore, type Store } from "./store"
 import { runCodexOAuthSignIn } from "./signIn"
 import { createPreferenceStore } from "./preferenceStore"
+import { publishQuotaSource } from "./quotaSource"
 import { dropUndefined } from "./json"
 
 const FALLBACK_MODELS: DiscoveredModel[] = [
@@ -110,7 +111,22 @@ export default Plugin.define({
       void emitEvent("log.added", line)
     })
     const emitUsage = (accountID: string, model: string) => emitEvent("usage.updated", { accountID, model })
-    const emitAccount = (accountID: string, state: string) => emitEvent("account.updated", { accountID, state })
+    const emitAccount = (accountID: string, state: string) => {
+      publishQuota()
+      return emitEvent("account.updated", { accountID, state })
+    }
+
+    // One write at a time, so an older reading never replaces a newer one.
+    let quotaPublish = Promise.resolve()
+    function publishQuota() {
+      quotaPublish = quotaPublish
+        .then(async () => {
+          await publishQuotaSource(await safeAccounts(), await store.latestQuota())
+        })
+        .catch(() => {
+          pluginLog.error("Could not share quota with OpenCode Quota")
+        })
+    }
 
     const handler = createProxyHandler({
       getAccount: (slug) => bySlug.get(slug),
@@ -732,6 +748,7 @@ export default Plugin.define({
       }
     }
     service.startBackground()
+    publishQuota()
 
     pluginLog.info(
       `CPA loaded (${accounts.length} accounts, proxy ${service.owned() ? "owned" : "adopted"} on :${port})`,
@@ -741,6 +758,7 @@ export default Plugin.define({
     )
     return async () => {
       await service.stop()
+      await quotaPublish
       setWhamStatusNote(undefined)
       stopLogEmit()
       console.log("[cpa] unloaded")

@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
+import { quotaSourcesDir } from "../src/quotaSource"
 import type { StorageLike } from "../src/store"
 
 type ProviderEntry = {
@@ -49,8 +50,13 @@ const authFile = (id: string, email: string) => ({
 test("actual plugin setup wires synchronous providers, management RPCs, live checks and safe agent account selection", async () => {
   const root = await mkdtemp(join(tmpdir(), "cpa-plugin-integration-"))
   const originalFetch = globalThis.fetch
+  // Keeps the test away from the quota file a real OpenCode on this machine is using.
+  const originalState = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = join(root, "state")
+  const quotaSource = join(quotaSourcesDir(), "cpa.json")
   let dispose: (() => Promise<void>) | undefined
   try {
+    await mkdir(quotaSourcesDir(), { recursive: true })
     const sourceDir = join(root, "source")
     await mkdir(sourceDir)
     const firstPath = join(sourceDir, "first.json")
@@ -262,9 +268,21 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
     expect(emitted.some((event) => event.name === "account.updated")).toBe(true)
     expect(transformViolations).toEqual([])
     expect(unexpectedRequests).toEqual([])
+
+    await dispose()
+    dispose = undefined
+    const shared = await Bun.file(quotaSource).text()
+    const accounts = (JSON.parse(shared) as { accounts: { id: string; rows: { percentRemaining: number }[] }[] })
+      .accounts
+    expect(accounts.map((entry) => entry.id).toSorted()).toEqual(["first", "second"])
+    expect(accounts.find((entry) => entry.id === "first")?.rows.map((row) => row.percentRemaining)).toEqual([59, 90])
+    expect(shared).not.toContain("FAKE-")
+    expect(shared).not.toContain("@example.test")
   } finally {
     await dispose?.()
     globalThis.fetch = originalFetch
+    if (originalState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = originalState
     await rm(root, { recursive: true, force: true })
   }
 })

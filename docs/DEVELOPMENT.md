@@ -109,6 +109,7 @@ views, and `bunx storybook tools test run` to exercise them.
   contracts shared with desktop and terminal adapters.
 - [src/proxy.ts](../src/proxy.ts): account-pinned forwarding and usage capture.
 - [src/store.ts](../src/store.ts): request events, snapshots, and daily rollups.
+- [src/quotaSource.ts](../src/quotaSource.ts): quota file shared with OpenCode Quota.
 - [src/preferences.ts](../src/preferences.ts) and
   [src/preferenceStore.ts](../src/preferenceStore.ts): defaults, validation,
   and serialized writes.
