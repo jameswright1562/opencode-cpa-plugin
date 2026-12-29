@@ -54,11 +54,12 @@ function catalogLimit(model: DiscoveredModel) {
   return { context, input: context, output: 32_000 }
 }
 
-function toModelInfo(providerID: Provider.ID, model: DiscoveredModel): Model.Info {
+export function toModelInfo(providerID: Provider.ID, model: DiscoveredModel): Model.Info {
+  const input = model.id === "gpt-6.3-astra" ? ["text", "image", "video", "audio"] : ["text", "image"]
   return {
     ...Model.Info.default(providerID, Model.ID.make(model.id)),
     limit: catalogLimit(model),
-    capabilities: { tools: true, freeform: [], input: ["text", "image"], output: ["text"] },
+    capabilities: { tools: true, freeform: [], input, output: ["text"] },
     variants: model.efforts.map((effort) => ({
       id: Model.VariantID.make(effort),
       settings: { reasoningEffort: effort },
