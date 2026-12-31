@@ -22,9 +22,12 @@ accounts when a request fails or a quota is exhausted.
 
 - **Per-account models.** Pick an account and model directly in OpenCode.
   Models are discovered from the Codex backend, with cached and fallback
-  catalogs when discovery is unavailable.
-- **A desktop dashboard.** See account status, request and token totals,
-  quota windows, and reset times in a scrollable side panel.
+  catalogs when discovery is unavailable. Limits, tool formats and inputs come
+  from OpenCode's own OpenAI catalog.
+- **Audio and video.** GPT-6.3 Astra takes audio attachments directly and
+  watches videos through OpenAI's hosted Video Understanding tool.
+- **A desktop dashboard.** See account status, requests, cached input, usage by
+  model, quota windows, and reset times in a scrollable side panel.
 - **A terminal dashboard.** Use `/cpa` for a summary and `/cpa-settings`
   to change preferences without leaving the terminal.
 - **Shared settings.** Choose used or remaining quota, reporting periods,
@@ -122,6 +125,10 @@ left unchanged. Imports stay connected if their original file is moved.
 - **`port`**: local proxy port. Defaults to `8318` on `127.0.0.1`.
 - **`timeZone`**: IANA timezone for daily usage buckets, such as `Europe/London`.
   Defaults to the system timezone.
+- **`contextLimit`**: input tokens a CPA model can hold before OpenCode treats
+  its context as full. Defaults to `500000`.
+- **`videoMaxBytes`**: largest video, in bytes, that `cpa_video_view` uploads.
+  No limit unless you set one.
 
 Usage records and display preferences live in OpenCode's plugin storage,
 not in `dataDir`. Restart OpenCode after changing server options.
@@ -142,8 +149,9 @@ polling. Connected sessions reload CPA data when it finishes.
 
 - **`/cpa`** opens the dashboard with the same display preferences as desktop.
 - **`/cpa-settings`** opens native dialogs for display and account preferences.
-- **`/cpa-report`** asks the agent for a seven-day usage summary and the latest
-  quota snapshots.
+- **`/cpa-report`** checks live quotas, adds a seven-day usage report to the
+  session and asks the agent to summarise it. The agent answers in one reply
+  without calling a tool.
 
 ### Agent tools
 
@@ -155,8 +163,13 @@ polling. Connected sessions reload CPA data when it finishes.
 - **`cpa_account_usage`**: compare every account's recorded token usage, available
   provider/model IDs, live quota, remaining percentages, and reset times. Fetches
   upstream quota by default; use `refresh: false` to inspect cached readings.
-- **`cpa_account_refresh`**: refresh credentials and model discovery.
-  This agent tool requires permission approval.
+- **`cpa_account_refresh`**: refresh credentials and model discovery. Checked
+  against the `cpa.account.refresh` permission action.
+- **`cpa_video_view`**: watch a video with OpenAI's hosted Video Understanding
+  tool. Only offered on CPA models that take video. See [Audio and video](#audio-and-video).
+
+Tool output is compact JSON. Request events leave out emails and session IDs,
+and `failed` only appears on failed requests.
 
 For account-aware delegation, an agent can call `cpa_account_usage` with an exact
 model ID, such as `{ "model": "gpt-example", "refresh": true }`, then use the
@@ -165,6 +178,29 @@ selection. The report never recommends disabled, exhausted, unknown, stale,
 reset-due, or refresh-failed accounts. Without a model filter, it recommends an
 account and lists available models rather than choosing a model arbitrarily.
 It does not spawn subagents, reserve quota, or switch accounts automatically.
+
+### Audio and video
+
+Attach an audio file to a GPT-6.3 Astra session and it is sent to the model as
+audio.
+
+OpenCode does not send video to models on the Responses API, and the ChatGPT
+Codex endpoint rejects OpenAI's `video_read` tool. CPA uses the same route as
+Codex CLI instead: when you attach an MP4 or WebM, or point at one, the model
+calls `cpa_video_view` with its path. The first read uploads the file to the
+session's ChatGPT account. Later reads of the same file reuse that upload and
+return frames and audio for the time window the model asks for.
+
+- The account needs OpenAI's Video Understanding app. Plus accounts have it;
+  some workspace plans do not, and the tool then says so.
+- Uploads are checked against the `cpa.video.upload` permission action. The
+  default `build` agent allows every action, so add a rule to be asked first:
+
+  ```jsonc
+  { "permissions": [{ "action": "cpa.video.upload", "resource": "*", "effect": "ask" }] }
+  ```
+
+- Deleting the local file does not remove the upload from the account.
 
 ### OpenCode Quota
 
