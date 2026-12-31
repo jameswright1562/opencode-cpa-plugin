@@ -13,6 +13,8 @@ const account = {
   email: "demo@example.com",
   planType: "Plus",
   models: ["gpt-6.1-sol", "gpt-6.1-terra"],
+  contextLimit: 500_000,
+  mediaModels: [{ model: "gpt-6.3-astra", inputs: ["audio", "video"] }],
 }
 const data: DesktopData = {
   preferences: DEFAULT_PREFERENCES,
@@ -28,7 +30,18 @@ const data: DesktopData = {
       ],
     },
   },
-  total: { requests: 23, totalTokens: 12800, failed: 1 },
+  total: {
+    requests: 23,
+    totalTokens: 4_640_000,
+    failed: 1,
+    inputTokens: 4_600_000,
+    cachedTokens: 4_370_000,
+    outputTokens: 40_000,
+  },
+  byModel: [
+    { model: "gpt-6.1-terra", requests: 5, inputTokens: 600_000, cachedTokens: 540_000, outputTokens: 8_000 },
+    { model: "gpt-6.1-sol", requests: 18, inputTokens: 4_000_000, cachedTokens: 3_830_000, outputTokens: 32_000 },
+  ],
   providers: [{ accountID: account.id, name: "Demo account", enabled: true, models: [] }],
   errors: [],
   loading: false,
@@ -95,7 +108,15 @@ type Story = StoryObj<Args>
 export const Dashboard: Story = {
   play: async ({ canvas, userEvent, args }) => {
     await expect(canvas.getByText("84% used")).toBeVisible()
-    await expect(canvas.getByText("12,800 tokens")).toBeVisible()
+    await expect(canvas.getByText("4.6M input")).toBeVisible()
+    await expect(canvas.getByText("95% cached")).toBeVisible()
+    await expect(canvas.getByText("Average context 200K tokens per request")).toBeVisible()
+    // Busiest model first.
+    const models = canvas.getAllByText(/^gpt-6\.1-(sol|terra)$/).map((node) => node.textContent)
+    await expect(models).toEqual(["gpt-6.1-sol", "gpt-6.1-terra"])
+    await expect(canvas.getByText("18 requests · 4M input · 96% cached")).toBeVisible()
+    await expect(canvas.getByText("Context 500K tokens · gpt-6.3-astra takes audio and video")).toBeVisible()
+    await expect(canvas.getByText("Quota checked just now")).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Show models (2)" }))
     await expect(args.actions.toggleModels).toHaveBeenCalledWith(account.id, true)
     await userEvent.click(canvas.getByRole("button", { name: "Refresh account" }))
@@ -115,6 +136,23 @@ export const RemainingQuota: Story = {
     await expect(canvas.getByText("16% remaining")).toBeVisible()
     await expect(canvas.getByText("gpt-6.1-sol, gpt-6.1-terra")).toBeVisible()
     await expect(canvas.queryByText(account.email, { exact: false })).not.toBeInTheDocument()
+  },
+}
+export const StaleQuota: Story = {
+  args: {
+    data: {
+      ...data,
+      quotas: { [account.id]: { ...data.quotas[account.id]!, ts: now - 75 * 60_000 } },
+      byModel: [],
+      total: { requests: 0, failed: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 },
+    },
+  },
+  play: async ({ canvas }) => {
+    // 75 minutes, not the minutes-past-the-hour reading that showed "15 minutes ago".
+    await expect(canvas.getByText("Quota checked 1h ago")).toBeVisible()
+    await expect(canvas.getByText("0% cached")).toBeVisible()
+    await expect(canvas.queryByText("By model")).not.toBeInTheDocument()
+    await expect(canvas.queryByText(/Average context/)).not.toBeInTheDocument()
   },
 }
 export const EmptyDashboard: Story = {

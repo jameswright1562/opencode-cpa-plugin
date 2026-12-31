@@ -152,9 +152,14 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     } else problems.push("Could not load accounts. Check that CPA is running on OpenCode’s local server.")
     if (quota.status === "fulfilled") data.quotas = quotasByAccount(quota.value.snapshots)
     else problems.push("Could not update quotas.")
-    if (usage.status === "fulfilled") data.total = usage.value.total
-    else {
-      if (previous.range !== data.preferences.range) data.total = undefined
+    if (usage.status === "fulfilled") {
+      data.total = usage.value.total
+      data.byModel = usage.value.byModel
+    } else {
+      if (previous.range !== data.preferences.range) {
+        data.total = undefined
+        data.byModel = undefined
+      }
       problems.push("Could not update usage totals.")
     }
     if (management.status === "fulfilled") data.providers = management.value.providers

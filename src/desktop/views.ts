@@ -1,7 +1,7 @@
-import type { CpaAccount, QuotaSnapshot, QuotaWindow, UsageTotals } from "../cpaData"
+import type { CpaAccount, ModelUsage, QuotaSnapshot, QuotaWindow, UsageTotals } from "../cpaData"
 import type { CpaPreferences, PreferencesPatch } from "../preferences"
 import { accountDisplayName, usagePeriodLabel, visibleAccounts } from "../accountPreferences"
-import { formatReset, quotaLabel, quotaPercent, resetExpiryLines, resetsLabel } from "../quota"
+import { formatAge, formatReset, quotaLabel, quotaPercent, resetExpiryLines, resetsLabel } from "../quota"
 
 import type { PluginLogLine } from "../pluginLog"
 import type { ProviderSettings } from "../managementTypes"
@@ -13,6 +13,7 @@ export type DesktopData = {
   accounts?: CpaAccount[]
   quotas: Record<string, QuotaSnapshot>
   total?: UsageTotals
+  byModel?: ModelUsage[]
   providers?: ProviderSettings[]
   errors: string[]
   loading: boolean
@@ -65,6 +66,27 @@ export type DesktopUi = Pick<
 const card = { border: "border-weak", radius: 8, pad: 12, gap: 8, w: "full" } as const
 const muted = { color: "text-weak", size: 12, wrap: true } as const
 const formatNumber = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+/** 1.2K, 34M, 1.1B. Written out rather than Intl so it renders the same in every desktop runtime. */
+const compactNumber = (value: number) => {
+  for (const [size, unit] of [
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ] as const)
+    if (value >= size) return `${(value / size).toFixed(value >= size * 100 ? 0 : 1).replace(/\.0$/, "")}${unit}`
+  return String(Math.round(value))
+}
+const cachedPercent = (cached: number | undefined, input: number | undefined) =>
+  input ? `${Math.round((100 * (cached ?? 0)) / input)}%` : "0%"
+const joinWords = (words: readonly string[]) =>
+  words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? "")
+
+/** Context window and the models that take audio or video, e.g. "Context 500K tokens · gpt-6.3-astra takes audio and video". */
+function capabilityLine(account: CpaAccount) {
+  const parts = account.contextLimit ? [`Context ${compactNumber(account.contextLimit)} tokens`] : []
+  for (const media of account.mediaModels ?? []) parts.push(`${media.model} takes ${joinWords(media.inputs)}`)
+  return parts.join(" · ")
+}
 
 export function createDesktopViews(ui: DesktopUi) {
   const button = (view: HandlerView, text: string, run: () => unknown, disabled = false, variant?: ButtonVariant) =>
@@ -136,6 +158,7 @@ export function createDesktopViews(ui: DesktopUi) {
         muted,
       ),
       !!account.disabled && ui.text(account.disabled, muted),
+      !!capabilityLine(account) && ui.text(capabilityLine(account), muted),
       ...(windows.length ? windows.map((entry) => quota(entry, data)) : [ui.text("Quota data unavailable", muted)]),
       !!resetsLabel(snapshot?.availableResets) &&
         ui.text(resetsLabel(snapshot?.availableResets)!, { weight: "medium" }),
@@ -152,21 +175,51 @@ export function createDesktopViews(ui: DesktopUi) {
           expanded && ui.text(models.join(", ") || "No models discovered.", muted),
         ]),
       row([
-        ui.text(
-          snapshot
-            ? `Quota checked ${new Date(Date.now() - snapshot.ts).getMinutes()} minutes ago`
-            : "No quota snapshot",
-          muted,
-        ),
+        ui.text(snapshot ? `Quota checked ${formatAge(snapshot.ts, data.now)}` : "No quota snapshot", muted),
         ui.spacer(),
         button(view, "Refresh account", () => actions.refreshAccount(account.id), data.busy),
       ]),
     ])
   }
 
+  /** Requests, how much input was cached, and which models the tokens went to. */
+  function usage(data: DesktopData) {
+    const total = data.total
+    const title = ui.text(usagePeriodLabel(data.preferences.range), { weight: "semibold" })
+    if (!total) return ui.col(card, [title, ui.text("Usage totals unavailable", muted)])
+    const requests = total.requests ?? 0
+    const input = total.inputTokens ?? 0
+    const models = (data.byModel ?? [])
+      .filter((model) => model.requests > 0)
+      .toSorted((a, b) => b.requests - a.requests)
+    return ui.col(card, [
+      title,
+      row([ui.text(`${formatNumber(requests)} requests`), ui.text(`${formatNumber(total.failed ?? 0)} failed`, muted)]),
+      row([
+        ui.text(`${compactNumber(input)} input`),
+        ui.text(`${cachedPercent(total.cachedTokens, input)} cached`),
+        ui.text(`${compactNumber(total.outputTokens ?? 0)} output`),
+      ]),
+      requests > 0 && ui.text(`Average context ${compactNumber(input / requests)} tokens per request`, muted),
+      models.length > 0 &&
+        ui.col({ gap: 4, w: "full" }, [
+          ui.text("By model", { weight: "medium" }),
+          ...models.map((model) =>
+            ui.row({ key: model.model, gap: 8, w: "full", align: "center", wrap: true }, [
+              ui.text(model.model),
+              ui.spacer(),
+              ui.text(
+                `${formatNumber(model.requests)} requests · ${compactNumber(model.inputTokens)} input · ${cachedPercent(model.cachedTokens, model.inputTokens)} cached`,
+                muted,
+              ),
+            ]),
+          ),
+        ]),
+    ])
+  }
+
   function dashboard(view: HandlerView, data: DesktopData, actions: DesktopActions) {
     const accounts = visibleAccounts(data.accounts ?? [], data.preferences, data.quotas)
-    const total = data.total
     return ui.col({ w: "full", h: "full", scrollY: true, focusable: true, pad: 14, gap: 12 }, [
       row([
         heading("CPA Usage"),
@@ -176,16 +229,7 @@ export function createDesktopViews(ui: DesktopUi) {
       ]),
       ...feedback(data),
       data.loading && data.accounts === undefined && ui.text("Loading CPA data…", muted),
-      ui.col(card, [
-        ui.text(usagePeriodLabel(data.preferences.range), { weight: "semibold" }),
-        total
-          ? row([
-              ui.text(`${formatNumber(total.requests ?? 0)} requests`),
-              ui.text(`${formatNumber(total.totalTokens ?? 0)} tokens`),
-              ui.text(`${formatNumber(total.failed ?? 0)} failed`, muted),
-            ])
-          : ui.text("Usage totals unavailable", muted),
-      ]),
+      usage(data),
       data.accounts !== undefined &&
         accounts.length === 0 &&
         ui.text(

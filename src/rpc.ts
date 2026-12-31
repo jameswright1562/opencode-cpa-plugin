@@ -29,6 +29,8 @@ const quotaFields = {
 }
 const Quota = Schema.Struct(quotaFields)
 const Snapshots = strict(Schema.Struct({ snapshots: list(Schema.Struct({ key: text, ...quotaFields })) }))
+/** A model that takes more than text and images, such as audio or video. */
+const MediaModel = Schema.Struct({ model: text, inputs: list(text) })
 const Account = Schema.Struct({
   id: text,
   slug: text,
@@ -38,6 +40,8 @@ const Account = Schema.Struct({
   models: list(text),
   providerModels: Schema.optional(list(text)),
   expiresAt: optionalNumber,
+  contextLimit: optionalNumber,
+  mediaModels: Schema.optional(list(MediaModel)),
 })
 
 const Provider = Schema.Struct({ accountID: text, name: text, enabled: Schema.Boolean, models: list(text) })

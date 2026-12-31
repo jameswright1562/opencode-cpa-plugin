@@ -54,6 +54,16 @@ export function formatReset(resetsAt: number | undefined, now: number): string {
   return `Resets ${new Date(resetsAt).toLocaleDateString([], { month: "short", day: "numeric" })}`
 }
 
+/** How long ago a reading was taken, in the same short units as reset times. */
+export function formatAge(ts: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - ts) / 60_000)
+  if (minutes < 1) return "just now"
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
+
 /** Prefer the account-wide snapshot over model-specific snapshots, regardless of scan order. */
 export function quotasByAccount(rows: QuotaSnapshot[]): Record<string, QuotaSnapshot> {
   const result: Record<string, QuotaSnapshot> = {}
