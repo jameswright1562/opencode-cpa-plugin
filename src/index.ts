@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { watch } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
-import { Model, Plugin, Provider } from "@opencode/plugin"
+import { isAbsolute, join, resolve } from "node:path"
+import { Plugin, Provider } from "@opencode/plugin"
 import { refreshAccount, type AccountRecord } from "./accounts"
 import { createAccountManager, checkAccountHealth } from "./accountManagement"
 import {
@@ -21,11 +21,24 @@ import { runCodexOAuthSignIn } from "./signIn"
 import { createPreferenceStore } from "./preferenceStore"
 import { publishQuotaSource } from "./quotaSource"
 import { dropUndefined } from "./json"
+import { agentEvent, DAYS_INPUT, EVENT_LIMIT_INPUT, readDays, readEventLimit } from "./toolOutput"
+import { formatAgentReport } from "./report"
+import { CATALOG_PROVIDER_ID, DEFAULT_CONTEXT_LIMIT, readContextLimit, toModelInfo } from "./modelInfo"
+import {
+  createVideoReader,
+  readVideoMaxBytes,
+  readVideoViewInput,
+  VIDEO_TOOL_ID,
+  VIDEO_VIEW_DESCRIPTION,
+  VIDEO_VIEW_INPUT,
+  VideoAuthError,
+} from "./video"
 
+/** Used only when discovery fails and nothing is cached. Limits and inputs come from the catalog either way. */
 const FALLBACK_MODELS: DiscoveredModel[] = [
-  { id: "gpt-6.1-sol", contextWindow: 500_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  { id: "gpt-6.1-terra", contextWindow: 500_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
-  { id: "gpt-6.1-luna", contextWindow: 272_000, efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "gpt-6.3-astra", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "gpt-6.2-sol", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "max"] },
 ]
 
 /** Wrap every RPC handler so its result is strict JSON (see `dropUndefined`). */
@@ -41,36 +54,20 @@ function sanitizeRpc<H extends { readonly [name: string]: (...args: never[]) => 
 
 const daysAgo = (days: number) => Date.now() - days * 86_400_000
 
+/** Added to the system prompt of models that can use the video tool. */
+const VIDEO_SYSTEM_NOTE =
+  "Video: OpenCode cannot attach video files to you directly. When a message shows 'Attached file: <path>' for a " +
+  "video, or the user points you at an MP4 or WebM file, watch it with the cpa_video_view tool. Do not extract " +
+  "frames or audio with ffmpeg or shell commands, and do not tell the user video is unsupported."
+
 const NON_RETRYABLE = ["subscription_sharing_usage_limit_exceeded", "usage_limit_reached", "rate_limit_reached"]
 
 function slugProviderID(slug: string) {
   return Provider.ID.make(`cpa-${slug}`)
 }
 
-/** Catalog limits override the Codex backend's understated context_window (272k). */
-function catalogLimit(model: DiscoveredModel) {
-  if (model.id.startsWith("gpt-6")) return { context: 1_050_000, input: 922_000, output: 128_000 }
-  const context = model.contextWindow ?? 272_000
-  return { context, input: context, output: 32_000 }
-}
-
-export function toModelInfo(providerID: Provider.ID, model: DiscoveredModel): Model.Info {
-  const input = model.id === "gpt-6.3-astra" ? ["text", "image", "video", "audio"] : ["text", "image"]
-  return {
-    ...Model.Info.default(providerID, Model.ID.make(model.id)),
-    limit: catalogLimit(model),
-    capabilities: { tools: true, freeform: [], input, output: ["text"] },
-    variants: model.efforts.map((effort) => ({
-      id: Model.VariantID.make(effort),
-      settings: { reasoningEffort: effort },
-    })),
-    cost: [],
-  }
-}
-
-type RangeInput = { days?: number }
 type AccountInput = { accountID?: string }
-type EventsInput = { limit?: number; accountID?: string; model?: string; failed?: boolean }
+type EventsInput = { limit?: unknown; accountID?: string; model?: string; failed?: boolean }
 
 export default Plugin.define({
   id: "cpa",
@@ -101,6 +98,17 @@ export default Plugin.define({
 
     let signInFlight: Promise<unknown> | undefined
     const pluginLog = createPluginLog()
+    const contextLimit = readContextLimit(ctx.options.contextLimit)
+    if (ctx.options.contextLimit !== undefined && ctx.options.contextLimit !== contextLimit)
+      pluginLog.error(`Ignoring contextLimit option: use a whole number of tokens. Using ${DEFAULT_CONTEXT_LIMIT}.`)
+    const videoMaxBytes = readVideoMaxBytes(ctx.options.videoMaxBytes)
+    if (ctx.options.videoMaxBytes !== undefined && videoMaxBytes === undefined)
+      pluginLog.error("Ignoring videoMaxBytes option: use a whole number of bytes. Videos have no size limit.")
+    const videoReader = createVideoReader({ storage: ctx.storage, maxBytes: videoMaxBytes })
+    /** `providerID/modelID` → the audio and video inputs that model takes. Rebuilt with the providers. */
+    const modelMedia = new Map<string, string[]>()
+    const canWatchVideo = (providerID: string, modelID: string) =>
+      modelMedia.get(`${providerID}/${modelID}`)?.includes("video") ?? false
     setWhamStatusNote((status, email) => {
       const message = `wham/usage HTTP ${status} for ${email}`
       if (status >= 400) pluginLog.error(message)
@@ -230,6 +238,8 @@ export default Plugin.define({
     )
     let publishedProviders = providerFingerprint()
     await ctx.provider.transform((editor) => {
+      const catalogModels = editor.get(CATALOG_PROVIDER_ID)?.models
+      modelMedia.clear()
       for (const account of accounts) {
         if (account.disabled) continue
         const provider = providerSettings.get(account.id)
@@ -239,6 +249,17 @@ export default Plugin.define({
         )
         if (catalog.length === 0) continue
         const providerID = slugProviderID(account.slug)
+        const route = account.source === "siwc" ? "plan" : "codex"
+        const models = catalog.map((model) =>
+          toModelInfo(providerID, { model, catalog: catalogModels?.get(model.id), contextLimit, route }),
+        )
+        for (const model of models) {
+          // Hosted video reads use the Codex sign-in, so plan accounts never get video.
+          const media = model.capabilities.input.filter(
+            (input) => input === "audio" || (input === "video" && route === "codex"),
+          )
+          if (media.length) modelMedia.set(`${providerID}/${model.id}`, media)
+        }
         editor.add({
           info: {
             ...Provider.Info.empty(providerID),
@@ -246,7 +267,7 @@ export default Plugin.define({
             package: "@opencode/ai/providers/openai/responses",
             settings: { baseURL: `http://127.0.0.1:${port}/v1/acct/${account.slug}`, apiKey: localToken },
           },
-          models: catalog.map((model) => toModelInfo(providerID, model)),
+          models,
         })
       }
     })
@@ -269,6 +290,33 @@ export default Plugin.define({
         event.decision = { retry: false }
       }
     })
+
+    // The video tool only works on CPA models that watch video. Elsewhere it would only cost schema tokens.
+    // OpenCode replaces a video attachment with its path and an error, so video models get a note pointing at the
+    // tool instead of improvising with ffmpeg. Every request kind gets the same tools and note so the cache is shared.
+    const applyVideoTool = (event: {
+      model: { providerID: string; id: string }
+      tools: Record<string, unknown>
+      system: { type: "text"; text: string }[]
+    }) => {
+      if (canWatchVideo(event.model.providerID, event.model.id))
+        event.system.push({ type: "text", text: VIDEO_SYSTEM_NOTE })
+      else delete event.tools[VIDEO_TOOL_ID]
+    }
+    await Promise.all(
+      (["context", "compaction", "generate"] as const).map((kind) => ctx.session.hook(kind, applyVideoTool)),
+    )
+
+    /** The CPA account behind the session's selected model, if it can read video. */
+    async function videoAccount(sessionID: string) {
+      const session = await ctx.session.get({ sessionID })
+      const providerID = session.model?.providerID
+      const account = providerID?.startsWith("cpa-") ? bySlug.get(providerID.slice("cpa-".length)) : undefined
+      if (!account || account.source === "siwc")
+        throw new Error("cpa_video_view needs the session to use a CPA Codex model such as gpt-6.3-astra")
+      if (account.disabled) throw new Error(`This CPA account is disabled: ${account.disabled}`)
+      return { account, directory: session.location.directory }
+    }
 
     async function applyAccounts(next: AccountRecord[]) {
       accounts = next
@@ -303,10 +351,29 @@ export default Plugin.define({
       return result
     }
 
+    /** Checks every enabled account's live quota, in order. A stopped call keeps the readings taken so far. */
+    async function refreshQuotas(signal?: AbortSignal) {
+      const results = []
+      /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+      for (const account of accounts) {
+        if (signal?.aborted) break
+        const provider = await accountManager.getProvider(account.id)
+        if (account.disabled || !provider.enabled) continue
+        const checked = await checkAccount(account)
+        results.push({ accountID: account.id, ok: checked.quota === "updated" })
+      }
+      /* oxlint-enable no-await-in-loop */
+      return results
+    }
+
     async function safeAccounts() {
       return Promise.all(
         accounts.map(async (account) => {
           const provider = await accountManager.getProvider(account.id)
+          const providerID = slugProviderID(account.slug)
+          const providerModels = account.models.filter(
+            (model) => !provider.models.length || provider.models.includes(model),
+          )
           return {
             id: account.id,
             slug: account.slug,
@@ -314,10 +381,13 @@ export default Plugin.define({
             planType: account.planType,
             disabled: account.disabled || (!provider.enabled ? "Provider disabled in CPA settings" : undefined),
             models: account.models,
-            providerModels: account.models.filter(
-              (model) => !provider.models.length || provider.models.includes(model),
-            ),
+            providerModels,
             expiresAt: account.expiresAt,
+            contextLimit,
+            mediaModels: providerModels.flatMap((model) => {
+              const inputs = modelMedia.get(`${providerID}/${model}`)
+              return inputs ? [{ model, inputs }] : []
+            }),
           }
         }),
       )
@@ -333,7 +403,7 @@ export default Plugin.define({
         description: ACCOUNT_USAGE_TOOL_DESCRIPTION,
         input: ACCOUNT_USAGE_TOOL_INPUT,
         options: { namespace: "cpa" },
-        execute: async (raw: unknown) => {
+        execute: async (raw, context) => {
           const effectiveAccounts = await Promise.all(
             accounts.map(async (account) => {
               const provider = await accountManager.getProvider(account.id)
@@ -353,21 +423,8 @@ export default Plugin.define({
                 accounts: effectiveAccounts,
                 store,
                 input: (raw ?? {}) as AccountUsageInput,
-                refreshQuotas: async () => {
-                  const results = []
-                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
-                  for (const account of accounts) {
-                    const provider = await accountManager.getProvider(account.id)
-                    if (account.disabled || !provider.enabled) continue
-                    const checked = await checkAccount(account)
-                    results.push({ accountID: account.id, ok: checked.quota === "updated" })
-                  }
-                  /* oxlint-enable no-await-in-loop */
-                  return results
-                },
+                refreshQuotas: () => refreshQuotas(context.signal),
               }),
-              null,
-              1,
             ),
           }
         },
@@ -376,22 +433,22 @@ export default Plugin.define({
         name: "usage_overview",
         description:
           "Summarize recorded requests, tokens, failures, and estimated costs by model and day. Defaults to the last 7 days.",
-        input: { type: "object", additionalProperties: false, properties: { days: { type: "number" } } },
+        input: { type: "object", additionalProperties: false, properties: { days: DAYS_INPUT } },
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
-          const input = raw as RangeInput | undefined
-          return { content: JSON.stringify(await store.overview(daysAgo(input?.days ?? 7), Date.now()), null, 1) }
+          const days = readDays((raw as { days?: unknown } | undefined)?.days)
+          return { content: JSON.stringify(await store.overview(daysAgo(days), Date.now())) }
         },
       })
       editor.add({
         name: "usage_by_account",
         description:
           "Compare recorded requests, tokens, failures, and estimated costs across accounts. Defaults to the last 7 days.",
-        input: { type: "object", additionalProperties: false, properties: { days: { type: "number" } } },
+        input: { type: "object", additionalProperties: false, properties: { days: DAYS_INPUT } },
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
-          const input = raw as RangeInput | undefined
-          return { content: JSON.stringify(await store.byAccount(daysAgo(input?.days ?? 7), Date.now()), null, 1) }
+          const days = readDays((raw as { days?: unknown } | undefined)?.days)
+          return { content: JSON.stringify(await store.byAccount(daysAgo(days), Date.now())) }
         },
       })
       editor.add({
@@ -402,18 +459,18 @@ export default Plugin.define({
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
           const input = raw as AccountInput | undefined
-          return { content: JSON.stringify(await store.latestQuota(input?.accountID), null, 1) }
+          return { content: JSON.stringify(await store.latestQuota(input?.accountID)) }
         },
       })
       editor.add({
         name: "request_events",
         description:
-          "Inspect proxied requests from the last 7 days, including model, tokens, latency, and failure status. Supports account, model, and failure filters; returns 20 events by default.",
+          "Inspect proxied requests from the last 7 days, newest first: model, tokens, latency and status. `failed` appears only on failed requests. Supports account, model and failure filters; returns 20 events by default.",
         input: {
           type: "object",
           additionalProperties: false,
           properties: {
-            limit: { type: "number" },
+            limit: EVENT_LIMIT_INPUT,
             accountID: { type: "string" },
             model: { type: "string" },
             failed: { type: "boolean" },
@@ -422,13 +479,15 @@ export default Plugin.define({
         options: { namespace: "cpa" },
         execute: async (raw: unknown) => {
           const input = (raw ?? {}) as EventsInput
-          return {
-            content: JSON.stringify(
-              await store.latestEvents({ from: daysAgo(7), to: Date.now(), ...input, limit: input.limit ?? 20 }),
-              null,
-              1,
-            ),
-          }
+          const { events } = await store.latestEvents({
+            from: daysAgo(7),
+            to: Date.now(),
+            accountID: input.accountID,
+            model: input.model,
+            failed: input.failed,
+            limit: readEventLimit(input.limit),
+          })
+          return { content: JSON.stringify(events.map(agentEvent)) }
         },
       })
       editor.add({
@@ -440,8 +499,6 @@ export default Plugin.define({
         execute: async () => ({
           content: JSON.stringify(
             (await safeAccounts()).map((account) => Object.assign({}, account, { models: account.providerModels })),
-            null,
-            1,
           ),
         }),
       })
@@ -474,6 +531,43 @@ export default Plugin.define({
           return { content: `refreshed ${account.email}; models: ${account.models.join(", ")}` }
         },
       })
+      editor.add({
+        name: "video_view",
+        description: VIDEO_VIEW_DESCRIPTION,
+        input: VIDEO_VIEW_INPUT,
+        // A direct tool, so frames and audio reach the model as media rather than Code Mode output.
+        options: { namespace: "cpa", codemode: false },
+        execute: async (raw, context) => {
+          const input = readVideoViewInput(raw)
+          const { account, directory } = await videoAccount(context.sessionID)
+          const path = isAbsolute(input.path) ? input.path : resolve(directory, input.path)
+          const read = async (forceRefresh: boolean) =>
+            videoReader.view(
+              { token: await refreshAccount(account, forceRefresh), accountID: account.accountID },
+              path,
+              input,
+              {
+                signal: context.signal,
+                beforeUpload: () =>
+                  ctx.permission.assert({
+                    sessionID: context.sessionID,
+                    agent: context.agent,
+                    source: { type: "tool", messageID: context.messageID, id: context.id },
+                    action: "cpa.video.upload",
+                    resources: [path],
+                    save: ["*"],
+                  }),
+              },
+            )
+          try {
+            return { content: await read(false) }
+          } catch (error) {
+            if (!(error instanceof VideoAuthError)) throw error
+            pluginLog.info(`Video read for ${account.email}: sign-in rejected, refreshing once`)
+            return { content: await read(true) }
+          }
+        },
+      })
     })
 
     await ctx.command.transform((editor) => {
@@ -481,12 +575,21 @@ export default Plugin.define({
         name: "cpa-report",
         description: "Summarize account usage over the last 7 days and the latest quota snapshots",
         execute: async ({ sessionID, prompt, delivery }) => {
-          await ctx.session.prompt({
-            ...prompt,
-            sessionID,
-            text: `Use the cpa account_usage tool to check all accounts, token usage, remaining quotas, and reset times. Summarize the results. ${prompt.text}`,
-            delivery,
+          const checks = await refreshQuotas()
+          const text = formatAgentReport({
+            accounts: await safeAccounts(),
+            snapshots: await store.latestQuota(),
+            total: (await store.overviewForDays(7)).total,
+            byAccount: await store.byAccount(daysAgo(7), Date.now()),
+            preferences: await preferences.get(),
+            refreshed: checks.some((check) => check.ok),
+            request: prompt.text,
+            now: Date.now(),
           })
+          // Attachments only travel with a user prompt. Without them, a synthetic message keeps the transcript short.
+          if (prompt.files?.length || prompt.agents?.length || prompt.skills?.length)
+            await ctx.session.prompt({ ...prompt, sessionID, text, delivery })
+          else await ctx.session.synthetic({ sessionID, text, description: "CPA report", delivery })
         },
       })
     })

@@ -12,9 +12,13 @@ type ProviderEntry = {
   info: { id: string; name: string; package: string; settings: { baseURL: string } }
   models: { id: string }[]
 }
-type ProviderEditor = { add(entry: ProviderEntry): void }
+type ProviderEditor = { add(entry: ProviderEntry): void; get(providerID: string): undefined }
 type RpcHandler = (input?: unknown, context?: unknown) => Promise<unknown>
-type AgentTool = { name: string; execute(input?: unknown): Promise<{ content: string }> }
+type AgentTool = {
+  name: string
+  execute(input: unknown, context: { signal: AbortSignal }): Promise<{ content: string }>
+}
+const toolContext = { signal: new AbortController().signal }
 
 function memoryStorage() {
   const values = new Map<string, unknown>()
@@ -108,6 +112,7 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
       providers = []
       let active = true
       const result = providerTransform?.({
+        get: () => undefined,
         add: (entry) => {
           if (!active) transformViolations.push("provider added after transform returned")
           providers.push(entry)
@@ -233,12 +238,17 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
     const tool = agentTools.get("account_usage")
     expect(tool).toBeDefined()
     const before = quotaCalls
-    const selection = await tool!.execute({ model: "gpt-small" })
+    const selection = await tool!.execute({ model: "gpt-small" }, toolContext)
     const report = JSON.parse(selection.content) as {
       accounts: { accountID: string; eligible: boolean; selectedModelID: string; quota: { refreshStatus: string } }[]
       recommendation: { modelID: string } | null
     }
     expect(quotaCalls).toBeGreaterThan(before)
+    const stopped = new AbortController()
+    stopped.abort()
+    const beforeStop = quotaCalls
+    await tool!.execute({ model: "gpt-small", refresh: true }, { signal: stopped.signal })
+    expect(quotaCalls).toBe(beforeStop)
     expect(report.accounts).toHaveLength(2)
     expect(report.accounts.every((entry) => entry.eligible && entry.quota.refreshStatus === "updated")).toBe(true)
     expect(report.accounts.find((entry) => entry.accountID === "one")?.selectedModelID).toBe("cpa-first/gpt-small")
@@ -263,7 +273,8 @@ test("actual plugin setup wires synchronous providers, management RPCs, live che
     expect(rejected.quota).toBe("error")
     expect(JSON.stringify(rejected)).not.toContain("upstream detail")
     expect(
-      (JSON.parse((await tool!.execute({ model: "gpt-small" })).content) as { recommendation: unknown }).recommendation,
+      (JSON.parse((await tool!.execute({ model: "gpt-small" }, toolContext)).content) as { recommendation: unknown })
+        .recommendation,
     ).toBeNull()
     expect(emitted.some((event) => event.name === "account.updated")).toBe(true)
     expect(transformViolations).toEqual([])
