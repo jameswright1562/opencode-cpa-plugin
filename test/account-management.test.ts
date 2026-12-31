@@ -259,6 +259,50 @@ test("existing live records adopt newer credentials rotated by another host", as
   expect(account.accessToken).toBe("later-disk-token")
 })
 
+test("a copy whose sign-in failed takes new tokens from a fresh sign-in in the source file", async () => {
+  const value = await createFixtureWithSource()
+  const [account] = await value.manager.load()
+  assert(account)
+  account.disabled = "token refresh failed (401)"
+  account.disabledByAuth = true
+  const fresh = { ...auth(), access_token: "fresh-access", refresh_token: "fresh-refresh" }
+  await writeFile(value.path, JSON.stringify(fresh))
+
+  const [same] = await value.manager.load()
+  expect(same).toBe(account)
+  expect(account.refreshToken).toBe("fresh-refresh")
+  expect(account.accessToken).toBe("fresh-access")
+  expect(account.disabled).toBeUndefined()
+  expect(account.disabledByAuth).toBeUndefined()
+  expect(JSON.parse(await Bun.file(account.filePath).text()).refresh_token).toBe("fresh-refresh")
+  expect(JSON.parse(await Bun.file(value.path).text())).toEqual(fresh)
+})
+
+test("a working copy keeps its own tokens when the source signs in again", async () => {
+  const value = await createFixtureWithSource()
+  const [account] = await value.manager.load()
+  assert(account)
+  await writeFile(value.path, JSON.stringify({ ...auth(), refresh_token: "other-client-refresh" }))
+  await value.manager.load()
+  expect(account.refreshToken).toBe("private-refresh")
+
+  // An intentional disable is not an auth failure, so it is not cleared either.
+  account.disabled = "Disabled in account file"
+  await value.manager.load()
+  expect(account.refreshToken).toBe("private-refresh")
+  expect(account.disabled).toBe("Disabled in account file")
+})
+
+test("a removed account is not brought back by a fresh source sign-in", async () => {
+  const value = await createFixtureWithSource()
+  const [account] = await value.manager.load()
+  assert(account)
+  account.disabledByAuth = true
+  await value.manager.removeAccount({ accountID: account.id })
+  await writeFile(value.path, JSON.stringify({ ...auth(), refresh_token: "fresh-refresh" }))
+  expect(await value.manager.load()).toEqual([])
+})
+
 test("successful live checks recover transient authentication failures but preserve intentional disables", async () => {
   globalThis.fetch = Object.assign(
     async () => Response.json({ rate_limit: { primary_window: { used_percent: 25 } } }),

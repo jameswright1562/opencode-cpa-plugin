@@ -25,6 +25,32 @@ const unsafeID = (id: string) => typeof id !== "string" || !id || ["__proto__", 
 const defaults = (accountID: string): ProviderSettings => ({ accountID, name: "", enabled: true, models: [] })
 const pathKey = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path))
 
+/**
+ * A copy whose sign-in was rejected takes the source file's tokens once the user signs in again there.
+ * A working copy never does: sharing one refresh token means whichever client refreshes first logs the other out.
+ */
+function shouldAdoptSource(live: AccountRecord | undefined, copy: AccountRecord, source: AccountRecord) {
+  return (
+    live?.disabledByAuth === true &&
+    !!source.refreshToken &&
+    source.refreshToken !== copy.refreshToken &&
+    source.source === copy.source
+  )
+}
+
+function takeCredentials(target: AccountRecord, from: AccountRecord) {
+  target.accessToken = from.accessToken
+  target.refreshToken = from.refreshToken
+  target.idToken = from.idToken
+  target.expiresAt = from.expiresAt
+  target.clientID = from.clientID
+  target.accountID = from.accountID
+  target.email = from.email
+  target.planType = from.planType
+  target.source = from.source
+  target.extra = from.extra
+}
+
 /** Account lifecycle and provider preferences shared by both native clients. */
 export function createAccountManager(options: { storage: Storage; sourceDir: string; copyDir: string }) {
   if (pathKey(options.sourceDir) === pathKey(options.copyDir))
@@ -71,6 +97,8 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
     await assertSeparateDirs()
     // Source files seed plugin-owned copies once; imported copies survive source removal.
     const copies = await loadAccountsDir(options.copyDir)
+    const previous = new Map(current.map((account) => [account.id, account]))
+    const adopted = new Set<string>()
     const byID = new Map<string, AccountRecord>()
     for (const account of copies) {
       if (!unsafeID(account.id) && !saved.removed.includes(account.id) && (account.accessToken || account.refreshToken))
@@ -78,13 +106,16 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
     }
     /* oxlint-disable no-await-in-loop -- Serialize account lifecycle writes to preserve removal and refresh ordering. */
     for (const account of await loadAccountsDir(options.sourceDir)) {
-      if (
-        unsafeID(account.id) ||
-        saved.removed.includes(account.id) ||
-        byID.has(account.id) ||
-        (!account.accessToken && !account.refreshToken)
-      )
+      if (unsafeID(account.id) || saved.removed.includes(account.id) || (!account.accessToken && !account.refreshToken))
         continue
+      const copy = byID.get(account.id)
+      if (copy) {
+        if (!shouldAdoptSource(previous.get(account.id), copy, account)) continue
+        takeCredentials(copy, account)
+        await writeJSONAtomic(copy.filePath, serializeAccount(copy))
+        adopted.add(account.id)
+        continue
+      }
       const dest = join(
         options.copyDir,
         `source-${createHash("sha256").update(account.id).digest("hex").slice(0, 24)}.json`,
@@ -96,7 +127,6 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
     /* oxlint-enable no-await-in-loop */
     const usedSlugs = new Set(Object.values(saved.slugs))
     let slugsChanged = false
-    const previous = new Map(current.map((account) => [account.id, account]))
     current = [...byID.values()].map((account) => {
       const old = previous.get(account.id)
       let slug = saved.slugs[account.id]
@@ -111,20 +141,15 @@ export function createAccountManager(options: { storage: Storage; sourceDir: str
       usedSlugs.add(slug)
       // Keep the same live record and single-flight refresh promise across reloads.
       if (old && resolve(old.filePath) === resolve(account.filePath)) {
+        if (adopted.has(account.id)) {
+          takeCredentials(old, account)
+          old.disabled = undefined
+          old.disabledByAuth = undefined
+          return old
+        }
         // A second host may have rotated this shared copy since our last load.
         // Do not replace the live record or overwrite its in-flight refresh.
-        if (!old.inflight && account.expiresAt > old.expiresAt) {
-          old.accessToken = account.accessToken
-          old.refreshToken = account.refreshToken
-          old.idToken = account.idToken
-          old.expiresAt = account.expiresAt
-          old.clientID = account.clientID
-          old.accountID = account.accountID
-          old.email = account.email
-          old.planType = account.planType
-          old.source = account.source
-          old.extra = account.extra
-        }
+        if (!old.inflight && account.expiresAt > old.expiresAt) takeCredentials(old, account)
         return old
       }
       return account
