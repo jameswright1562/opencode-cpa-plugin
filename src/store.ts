@@ -36,6 +36,34 @@ const emptyRollup = (): Rollup => ({
 })
 
 const tsKey = (ts: number) => String(ts).padStart(13, "0")
+const DAY_MS = 86_400_000
+
+function addToRollup(rollup: Rollup, event: UsageEvent) {
+  rollup.requests += 1
+  if (event.failed) rollup.failed += 1
+  rollup.inputTokens += event.inputTokens ?? 0
+  rollup.outputTokens += event.outputTokens ?? 0
+  rollup.reasoningTokens += event.reasoningTokens ?? 0
+  rollup.cachedTokens += event.cachedTokens ?? 0
+  rollup.totalTokens += event.totalTokens ?? 0
+  rollup.latencyMsSum += event.latencyMs ?? 0
+  if (event.ttftMs !== undefined) {
+    rollup.ttftMsSum += event.ttftMs
+    rollup.ttftCount += 1
+  }
+  if (event.costAvailable && event.costUsd !== undefined) {
+    rollup.costUsd += event.costUsd
+    rollup.costKnown += 1
+  }
+}
+
+const windowsKey = (snapshot: QuotaSnapshot) =>
+  snapshot.windows.map((window) => `${window.name}:${window.usedPercent}:${window.resetsAt}`).join("|")
+
+/** Two readings of the same quota, ignoring when they were taken. */
+function sameReading(a: QuotaSnapshot, b: QuotaSnapshot) {
+  return a.planType === b.planType && a.availableResets === b.availableResets && windowsKey(a) === windowsKey(b)
+}
 
 function priceEvent(event: UsageEvent, price: Price | undefined): UsageEvent {
   if (!price || event.inputTokens === undefined || event.outputTokens === undefined) {
@@ -75,6 +103,23 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     /* oxlint-enable no-await-in-loop */
   }
 
+  /** Reads keys after `after` in order, until `done(key)` says to stop or the prefix runs out. */
+  async function scanUntil(prefix: string, after: string, done: (key: string) => boolean) {
+    const entries: { key: string; value: unknown }[] = []
+    let cursor = after
+    /* oxlint-disable no-await-in-loop -- Storage cursors depend on the preceding page. */
+    for (;;) {
+      const page = await storage.scan({ prefix, after: cursor, limit: 1000 })
+      for (const entry of page.entries) {
+        if (done(entry.key)) return entries
+        entries.push(entry)
+      }
+      if (!page.next) return entries
+      cursor = page.next
+    }
+    /* oxlint-enable no-await-in-loop */
+  }
+
   async function getPrice(model: string): Promise<Price | undefined> {
     return (await storage.get(`price/${model}`)) as Price | undefined
   }
@@ -89,22 +134,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       await storage.set(`ev/${tsKey(priced.ts)}/${randomUUID()}`, priced)
       const key = `agg/${dayKey(priced.ts)}/${priced.accountID}/${priced.model}`
       const rollup = ((await storage.get(key)) as Rollup | undefined) ?? emptyRollup()
-      rollup.requests += 1
-      if (priced.failed) rollup.failed += 1
-      rollup.inputTokens += priced.inputTokens ?? 0
-      rollup.outputTokens += priced.outputTokens ?? 0
-      rollup.reasoningTokens += priced.reasoningTokens ?? 0
-      rollup.cachedTokens += priced.cachedTokens ?? 0
-      rollup.totalTokens += priced.totalTokens ?? 0
-      rollup.latencyMsSum += priced.latencyMs ?? 0
-      if (priced.ttftMs !== undefined) {
-        rollup.ttftMsSum += priced.ttftMs
-        rollup.ttftCount += 1
-      }
-      if (priced.costAvailable && priced.costUsd !== undefined) {
-        rollup.costUsd += priced.costUsd
-        rollup.costKnown += 1
-      }
+      addToRollup(rollup, priced)
       await storage.set(key, rollup)
       return priced
     }
@@ -153,19 +183,20 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
 
   async function saveQuota(accountID: string, model: string | undefined, snap: QuotaSnapshot) {
     const segment = model ?? ""
+    const latestKey = `quota/latest/${accountID}/${segment}`
+    const previous = (await storage.get(latestKey)) as QuotaSnapshot | undefined
     // Response-header snapshots carry no reset count; keep the last one the usage endpoint reported
     // until the next poll replaces it, rather than blanking it on every proxied request.
-    if (snap.availableResets === undefined && model === undefined) {
-      const previous = (await storage.get(`quota/latest/${accountID}/`)) as QuotaSnapshot | undefined
-      if (previous?.availableResets !== undefined)
-        snap = {
-          ...snap,
-          availableResets: previous.availableResets,
-          ...(previous.resetCredits ? { resetCredits: previous.resetCredits } : {}),
-        }
-    }
-    await storage.set(`quota/latest/${accountID}/${segment}`, snap)
-    await storage.set(`quota/${accountID}/${segment}/${tsKey(snap.ts)}`, snap)
+    if (snap.availableResets === undefined && model === undefined && previous?.availableResets !== undefined)
+      snap = {
+        ...snap,
+        availableResets: previous.availableResets,
+        ...(previous.resetCredits ? { resetCredits: previous.resetCredits } : {}),
+      }
+    await storage.set(latestKey, snap)
+    // History keeps changes only. Polling every minute would otherwise add 1,440 identical entries a day per account.
+    if (!previous || !sameReading(previous, snap))
+      await storage.set(`quota/${accountID}/${segment}/${tsKey(snap.ts)}`, snap)
   }
 
   async function latestQuota(accountID?: string) {
@@ -173,21 +204,20 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     return rows.map((row) => Object.assign({ key: row.key }, row.value as QuotaSnapshot))
   }
 
+  /** Rollups for the days in range only. Keys sort by day, so reading starts at `fromDay` and stops after `toDay`. */
   async function aggRows(fromDay: string, toDay: string) {
-    const rows = await scanAll("agg/")
-    return rows
-      .map((row) => {
-        const parts = row.key.split("/")
-        return Object.assign(
-          {
-            day: parts[1] ?? "",
-            accountID: parts[2] ?? "",
-            model: parts.slice(3).join("/"),
-          },
-          row.value as Rollup,
-        )
-      })
-      .filter((row) => row.day >= fromDay && row.day <= toDay)
+    const rows = await scanUntil("agg/", `agg/${fromDay}`, (key) => (key.split("/")[1] ?? "") > toDay)
+    return rows.map((row) => {
+      const parts = row.key.split("/")
+      return Object.assign(
+        {
+          day: parts[1] ?? "",
+          accountID: parts[2] ?? "",
+          model: parts.slice(3).join("/"),
+        },
+        row.value as Rollup,
+      )
+    })
   }
 
   const sumRollups = (rows: Rollup[]) =>
@@ -248,27 +278,27 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     limit?: number
   }) {
     const limit = input.limit ?? 50
-    const matched: UsageEvent[] = []
+    const matches = (event: UsageEvent) =>
+      (!input.accountID || event.accountID === input.accountID) &&
+      (!input.model || event.model === input.model) &&
+      (input.failed === undefined || event.failed === input.failed)
+    const newestFirst: UsageEvent[] = []
     let scanned = 0
-    let after = `ev/${tsKey(input.from)}`
-    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
-    for (;;) {
-      const page = await storage.scan({ prefix: "ev/", after, limit: 1000 })
-      for (const entry of page.entries) {
-        scanned += 1
+    // Events are stored oldest first, so read one-day windows from the newest backwards until enough match.
+    /* oxlint-disable no-await-in-loop -- Each window is read only if the newer ones did not fill the limit. */
+    for (let end = input.to + 1; end > input.from && newestFirst.length < limit; end -= DAY_MS) {
+      const stop = `ev/${tsKey(end)}`
+      const window = await scanUntil("ev/", `ev/${tsKey(Math.max(input.from, end - DAY_MS))}`, (key) => key >= stop)
+      scanned += window.length
+      for (const entry of window.toReversed()) {
         const event = entry.value as UsageEvent
-        if (event.ts > input.to) continue
-        if (input.accountID && event.accountID !== input.accountID) continue
-        if (input.model && event.model !== input.model) continue
-        if (input.failed !== undefined && event.failed !== input.failed) continue
-        matched.push(event)
+        if (!matches(event)) continue
+        newestFirst.push(event)
+        if (newestFirst.length === limit) break
       }
-      if (!page.next) break
-      after = page.next
-      if (scanned > 20_000) break
     }
     /* oxlint-enable no-await-in-loop */
-    return { events: matched.slice(-limit).toReversed(), scanned }
+    return { events: newestFirst, scanned }
   }
 
   async function quotaHistory(accountID?: string, model?: string, limit = 100) {
@@ -288,41 +318,37 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
       const event = row.value as UsageEvent
       const key = `agg/${dayKey(event.ts)}/${event.accountID}/${event.model}`
       const rollup = ((await storage.get(key)) as Rollup | undefined) ?? emptyRollup()
-      rollup.requests += 1
-      if (event.failed) rollup.failed += 1
-      rollup.inputTokens += event.inputTokens ?? 0
-      rollup.outputTokens += event.outputTokens ?? 0
-      rollup.reasoningTokens += event.reasoningTokens ?? 0
-      rollup.cachedTokens += event.cachedTokens ?? 0
-      rollup.totalTokens += event.totalTokens ?? 0
-      rollup.latencyMsSum += event.latencyMs ?? 0
-      if (event.ttftMs !== undefined) {
-        rollup.ttftMsSum += event.ttftMs
-        rollup.ttftCount += 1
-      }
-      if (event.costAvailable && event.costUsd !== undefined) {
-        rollup.costUsd += event.costUsd
-        rollup.costKnown += 1
-      }
+      addToRollup(rollup, event)
       await storage.set(key, rollup)
     }
     /* oxlint-enable no-await-in-loop */
     return { events: events.length }
   }
 
+  /** Removes request events before `beforeTs`. Daily rollups stay, so totals survive. */
   async function pruneEvents(beforeTs: number) {
-    const cutoff = `ev/${tsKey(beforeTs)}/`
+    const stale = await scanUntil("ev/", "ev/", (key) => key >= `ev/${tsKey(beforeTs)}`)
+    /* oxlint-disable no-await-in-loop -- One removal at a time keeps storage writes serial. */
+    for (const entry of stale) await storage.remove(entry.key)
+    /* oxlint-enable no-await-in-loop */
+    return stale.length
+  }
+
+  /** Removes quota history before `beforeTs`. The latest reading for each account is kept. */
+  async function pruneQuotaHistory(beforeTs: number) {
+    const cutoff = tsKey(beforeTs)
     let removed = 0
-    /* oxlint-disable no-await-in-loop -- Storage cursors and rollup writes depend on the preceding operation. */
+    let after = "quota/"
+    /* oxlint-disable no-await-in-loop -- Storage cursors depend on the preceding page. */
     for (;;) {
-      const page = await storage.scan({ prefix: "ev/", limit: 1000 })
-      const stale = page.entries.filter((entry) => entry.key < cutoff)
-      if (stale.length === 0) return removed
-      for (const entry of stale) {
+      const page = await storage.scan({ prefix: "quota/", after, limit: 1000 })
+      for (const entry of page.entries) {
+        if (entry.key.startsWith("quota/latest/") || (entry.key.split("/").at(-1) ?? "") >= cutoff) continue
         await storage.remove(entry.key)
         removed += 1
       }
       if (!page.next) return removed
+      after = page.next
     }
     /* oxlint-enable no-await-in-loop */
   }
@@ -344,6 +370,7 @@ export function createStore(storage: StorageLike, opts: { timeZone?: string } = 
     quotaHistory,
     rebuildRollups,
     pruneEvents,
+    pruneQuotaHistory,
     dayKey,
   }
 }
