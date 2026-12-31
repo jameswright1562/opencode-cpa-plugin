@@ -261,17 +261,22 @@ export async function runCodexOAuthSignIn(options: CodexSignInOptions = {}): Pro
   }
 }
 
+/**
+ * The command that opens `url` in the default browser. On Windows, `cmd /c start` treats every `&` in the
+ * sign-in URL as a command separator and opens a cut-down URL, so the URL goes to rundll32 untouched.
+ */
+export function browserCommand(platform: NodeJS.Platform, url: string): [string, ...string[]] {
+  if (platform === "darwin") return ["open", url]
+  if (platform === "win32") return ["rundll32", "url.dll,FileProtocolHandler", url]
+  return ["xdg-open", url]
+}
+
 export function openSystemBrowser(url: string): Promise<void> {
   if (!url.startsWith(`${AUTHORIZE_URL}?`) && !url.startsWith(`${CODEX_AUTHORIZE_URL}?`))
     return Promise.reject(new Error("Refusing to open an unexpected sign-in URL."))
-  const command =
-    process.platform === "darwin"
-      ? ["open", url]
-      : process.platform === "win32"
-        ? ["cmd", "/c", "start", "", url]
-        : ["xdg-open", url]
+  const command = browserCommand(process.platform, url)
   return new Promise((resolve, reject) => {
-    const child = spawn(command[0]!, command.slice(1), { windowsHide: true, stdio: "ignore" })
+    const child = spawn(command[0], command.slice(1), { windowsHide: true, stdio: "ignore" })
     child.once("error", () => reject(new Error("ChatGPT sign-in could not open the browser.")))
     child.once("spawn", () => {
       child.unref()

@@ -10,6 +10,8 @@ import {
   PLAN_SCOPE,
   SIGN_IN_SCOPE,
   accountFileFromTokens,
+  browserCommand,
+  codexAuthorizeUrl,
   createPkce,
   ensureHostId,
   CODEX_AUTHORIZE_URL,
@@ -283,4 +285,16 @@ test("plan model discovery reads the responses catalog", async () => {
   } finally {
     globalThis.fetch = original
   }
+})
+
+test("the sign-in URL reaches the browser whole on every platform", () => {
+  const url = codexAuthorizeUrl({ redirectUri: CODEX_REDIRECT_URI, state: "s", challenge: "c" })
+  expect(url).toContain("&")
+  for (const platform of ["darwin", "win32", "linux"] as const) {
+    const command = browserCommand(platform, url)
+    // The URL is one argument, never split or passed through a shell.
+    expect(command.at(-1)).toBe(url)
+    expect(command[0]).not.toBe("cmd")
+  }
+  expect(browserCommand("win32", url)).toEqual(["rundll32", "url.dll,FileProtocolHandler", url])
 })
