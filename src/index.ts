@@ -23,6 +23,7 @@ import { publishQuotaSource } from "./quotaSource"
 import { dropUndefined } from "./json"
 import { agentEvent, DAYS_INPUT, EVENT_LIMIT_INPUT, readDays, readEventLimit } from "./toolOutput"
 import { formatAgentReport } from "./report"
+import { oneAtATime, parseTime } from "./schedule"
 import { CATALOG_PROVIDER_ID, DEFAULT_CONTEXT_LIMIT, readContextLimit, toModelInfo } from "./modelInfo"
 import {
   createVideoReader,
@@ -53,6 +54,12 @@ function sanitizeRpc<H extends { readonly [name: string]: (...args: never[]) => 
 }
 
 const daysAgo = (days: number) => Date.now() - days * 86_400_000
+
+/** Request events are dropped after 30 days. Daily totals are kept, so the dashboard periods are unaffected. */
+const EVENT_RETENTION_MS = 30 * 86_400_000
+/** Quota history is dropped after 7 days. Each account's latest reading is kept. */
+const QUOTA_HISTORY_MS = 7 * 86_400_000
+const PRUNE_EVERY_MS = 60 * 60_000
 
 /** Added to the system prompt of models that can use the video tool. */
 const VIDEO_SYSTEM_NOTE =
@@ -657,7 +664,7 @@ export default Plugin.define({
       },
       overview: async ({ from, to, range }) => {
         if (range) return store.overviewForDays(range === "today" ? 1 : range === "7d" ? 7 : 30)
-        return store.overview(from ? Date.parse(from) : daysAgo(7), to ? Date.parse(to) : Date.now())
+        return store.overview(parseTime(from, daysAgo(7)), parseTime(to, Date.now()))
       },
       accounts: async () => ({ accounts: await safeAccounts() }),
       quota: async ({ accountID }, context) => {
@@ -760,35 +767,30 @@ export default Plugin.define({
       )
       if (!service.owned()) {
         // Adopter: the owner instance discovers catalogs into KV; mirror them here.
-        timers.push(
-          setInterval(
-            () =>
-              runBackground(async () => {
-                if (disposed) return
-                try {
-                  let changed = false
-                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
-                  for (const account of accounts) {
-                    if (disposed) return
-                    const detail = await store.modelsDetail(account.id)
-                    if (detail.length > 0 && JSON.stringify(detail) !== JSON.stringify(catalogs.get(account.id))) {
-                      catalogs.set(account.id, detail)
-                      account.models = detail.map((m) => m.id)
-                      changed = true
-                    }
-                  }
-                  /* oxlint-enable no-await-in-loop */
-                  if (changed && !disposed) await reloadProviders()
-                } catch {
-                  /* Retry catalog mirroring next tick. */
-                }
-              }),
-            60_000,
-          ),
-        )
+        const mirrorCatalogs = oneAtATime(async () => {
+          if (disposed) return
+          try {
+            let changed = false
+            /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+            for (const account of accounts) {
+              if (disposed) return
+              const detail = await store.modelsDetail(account.id)
+              if (detail.length > 0 && JSON.stringify(detail) !== JSON.stringify(catalogs.get(account.id))) {
+                catalogs.set(account.id, detail)
+                account.models = detail.map((m) => m.id)
+                changed = true
+              }
+            }
+            /* oxlint-enable no-await-in-loop */
+            if (changed && !disposed) await reloadProviders()
+          } catch {
+            /* Retry catalog mirroring next tick. */
+          }
+        })
+        timers.push(setInterval(() => runBackground(mirrorCatalogs), 60_000))
       }
       if (service.owned()) {
-        const pollQuota = async () => {
+        const pollQuota = oneAtATime(async () => {
           /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
           for (const account of accounts) {
             if (disposed) return
@@ -807,28 +809,32 @@ export default Plugin.define({
             }
           }
           /* oxlint-enable no-await-in-loop */
-        }
+        })
+        const rediscover = oneAtATime(async () => {
+          try {
+            /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
+            for (const account of accounts) {
+              if (disposed) return
+              await discover(account)
+            }
+            /* oxlint-enable no-await-in-loop */
+            if (!disposed) await reloadProviders()
+          } catch {
+            /* Retry discovery next tick. */
+          }
+        })
+        const prune = oneAtATime(async () => {
+          const now = Date.now()
+          const events = await store.pruneEvents(now - EVENT_RETENTION_MS)
+          const history = await store.pruneQuotaHistory(now - QUOTA_HISTORY_MS)
+          if (events || history)
+            pluginLog.info(`Removed ${events} old request events and ${history} old quota readings`)
+        })
         runBackground(pollQuota)
+        runBackground(prune)
         timers.push(setInterval(() => runBackground(pollQuota), 60_000))
-        timers.push(
-          setInterval(
-            () =>
-              runBackground(async () => {
-                try {
-                  /* oxlint-disable no-await-in-loop -- Account discovery, credential refresh, and quota writes run in order. */
-                  for (const account of accounts) {
-                    if (disposed) return
-                    await discover(account)
-                  }
-                  /* oxlint-enable no-await-in-loop */
-                  if (!disposed) await reloadProviders()
-                } catch {
-                  /* Retry discovery next tick. */
-                }
-              }),
-            15 * 60_000,
-          ),
-        )
+        timers.push(setInterval(() => runBackground(rediscover), 15 * 60_000))
+        timers.push(setInterval(() => runBackground(prune), PRUNE_EVERY_MS))
         try {
           watcher = watch(accountsDir, () => {
             clearTimeout(watchTimer)
